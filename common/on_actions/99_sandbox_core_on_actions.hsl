@@ -81,7 +81,7 @@ on_actions:
         # The pool builder walks every country, so this is the expensive half;
         # `sandbox_cw_kin_candidates` caps the result and the walk itself stops
         # appending at the cap.
-        if sandbox_cw_human_sponsor():
+        if sandbox_cw_human_backer_eligible():
           sandbox_refresh_cw_kin_candidates()
 
   on_monthly:
@@ -165,7 +165,7 @@ on_actions:
         $sandbox_log_cw_war(cw_end)
         # Human backing menu (issue 06): the side that just made peace must stop
         # being offerable the same day, not at the next weekly rebuild.
-        if sandbox_cw_human_sponsor():
+        if sandbox_cw_human_backer_eligible():
           sandbox_refresh_cw_kin_candidates()
 
   on_new_term_election:
@@ -193,7 +193,7 @@ on_actions:
           # Human backing menu (issue 06): a fresh civil war is offerable the
           # same day. Vanilla has no `on_civil_war_start`, so this declare is
           # the hook - both sides already report `has_civil_war` here.
-          if sandbox_cw_human_sponsor():
+          if sandbox_cw_human_backer_eligible():
             sandbox_refresh_cw_kin_candidates()
 
   # ROOT = justifier, FROM = target. The pulse is DAILY in vanilla, so the
