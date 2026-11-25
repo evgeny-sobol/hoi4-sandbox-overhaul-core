@@ -67,6 +67,7 @@ EXPECTED_ONLY_CORE = {
 }
 
 SHARED_MISC = [
+    ".scratch/scripts/check_acceptance_static.py",
     ".scratch/scripts/check_derail_arms.py",
     ".scratch/scripts/check_focus_splices.py",
     ".scratch/scripts/check_if_else.py",
