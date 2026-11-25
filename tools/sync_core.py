@@ -70,6 +70,7 @@ SHARED_MISC = [
     ".scratch/scripts/check_derail_arms.py",
     ".scratch/scripts/check_focus_splices.py",
     ".scratch/scripts/check_if_else.py",
+    ".scratch/scripts/check_join_lever.py",
     ".scratch/scripts/check_cw_fuses.py",
     ".scratch/scripts/check_cw_fuses_baseline",
     ".scratch/scripts/check_economic_posture.py",
