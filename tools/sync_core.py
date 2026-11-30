@@ -67,9 +67,11 @@ EXPECTED_ONLY_CORE = {
 }
 
 SHARED_MISC = [
+    ".scratch/scripts/check_acceptance_static.py",
     ".scratch/scripts/check_derail_arms.py",
     ".scratch/scripts/check_focus_splices.py",
     ".scratch/scripts/check_if_else.py",
+    ".scratch/scripts/check_join_lever.py",
     ".scratch/scripts/check_cw_fuses.py",
     ".scratch/scripts/check_cw_fuses_baseline",
     ".scratch/scripts/check_economic_posture.py",
@@ -126,6 +128,16 @@ def core_files() -> list[Path]:
             rel = p.relative_to(CORE).as_posix()
             if rel not in EXCLUDE and not under_excluded_tree(rel):
                 out.append(p)
+    # events/: core owns the shared alert events (spec .salient-mechanics
+    # section 6); each mod's own arc events stay per-mod and are never copied
+    # because no copy of them exists under core/events/.
+    events = CORE / "events"
+    if events.is_dir():
+        for p in sorted(events.rglob("*")):
+            if p.is_file() and p.suffix in (".hsl", ".hml"):
+                rel = p.relative_to(CORE).as_posix()
+                if not under_excluded_tree(rel):
+                    out.append(p)
     for rel in SHARED_GDD + SHARED_MISC:
         if under_excluded_tree(rel):
             continue
