@@ -256,7 +256,7 @@ def write_on_actions(mod: Path) -> None:
 
     The skeleton is the only source. The startup banner is the one per-mod
     line: descriptor `name` with a leading "Sandbox " dropped, then the
-    descriptor version. `_sandbox` prints `#sandbox Mode Overhaul v0.4.4`;
+    descriptor version. `_sandbox` prints `#sandbox Mode Overhaul v0.5.0`;
     the Rt56 fork prints `#sandbox Mode Overhaul for The Road to 56 v0.4.5`.
     """
     skeleton = (
