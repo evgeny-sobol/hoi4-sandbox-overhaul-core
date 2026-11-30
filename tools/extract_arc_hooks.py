@@ -3,7 +3,9 @@
 
 Reads the per-mod catalog (common/scripted_effects/99_sandbox_scenarios.hsl)
 and writes common/scripted_effects/99_sandbox_arc_hooks.hsl with the one
-catalog function consumed by the shared on_actions skeleton
+catalog function consumed by the shared on_actions skeleton. It also rewrites
+common/on_actions/99_sandbox_on_actions.hsl from that skeleton, so the mod
+file is not edited by hand.
 (core/common/on_actions/99_sandbox_core_on_actions.hsl):
 
   sandbox_arc_wargoal_expire_hook() - sc_goal_end per-arc tag gates
@@ -219,6 +221,72 @@ def check_handwritten_hooks(catalog_text: str) -> None:
         )
 
 
+def preserve_unnumbered_arcs(old: str, new: str) -> str:
+    """Keep arc blocks the specs do not number.
+
+    A draft spec with no `number` (USA, arc 7) is invisible to the builder,
+    but a previous hooks file may already carry its wargoal gate. Dropping
+    that block on regen would silence `sc_goal_end` for an arc the repick
+    pool can still draw.
+    """
+    pat = re.compile(r"^  if global\.sandbox_scenario == (\d+):\s*$", re.M)
+
+    def blocks(text: str) -> dict[int, str]:
+        matches = list(pat.finditer(text))
+        out: dict[int, str] = {}
+        for i, m in enumerate(matches):
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+            out[int(m.group(1))] = text[m.start():end].strip("\n") + "\n"
+        return out
+
+    old_blocks = blocks(old)
+    new_ids = set(blocks(new))
+    extra = [old_blocks[n] for n in sorted(old_blocks) if n not in new_ids]
+    if not extra:
+        return new
+    print(
+        "kept unnumbered arcs "
+        + ", ".join(str(n) for n in sorted(old_blocks) if n not in new_ids)
+    )
+    return new.rstrip() + "\n" + "".join(extra)
+
+
+def write_on_actions(mod: Path) -> None:
+    """Write the mod's on_actions file from the core skeleton.
+
+    The skeleton is the only source. The startup banner is the one per-mod
+    line: descriptor `name` with a leading "Sandbox " dropped, then the
+    descriptor version. `_sandbox` prints `#sandbox Mode Overhaul v0.5.0`;
+    the Rt56 fork prints `#sandbox Mode Overhaul for The Road to 56 v0.4.5`.
+    """
+    skeleton = (
+        Path(__file__).resolve().parents[1]
+        / "common/on_actions/99_sandbox_core_on_actions.hsl"
+    )
+    desc = (mod / "descriptor.mod").read_text(encoding="utf-8")
+    name_m = re.search(r'^name="([^"]+)"', desc, re.M)
+    ver_m = re.search(r'^version="([^"]+)"', desc, re.M)
+    if not name_m or not ver_m:
+        raise SystemExit(f"error: {mod / 'descriptor.mod'} has no name/version")
+    name = name_m.group(1)
+    if name.startswith("Sandbox "):
+        name = name[len("Sandbox "):]
+    banner = f"#sandbox {name} v{ver_m.group(1)}"
+    text = skeleton.read_text(encoding="utf-8")
+    text, n = re.subn(
+        r'log\("#sandbox [^"]*"\)',
+        f'log("{banner}")',
+        text,
+        count=1,
+    )
+    if n != 1:
+        raise SystemExit("error: skeleton has no startup banner log")
+    dst = mod / ON_ACTIONS_REL
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(text, encoding="utf-8", newline="\n")
+    print(f"wrote {dst} ({banner})")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("usage: extract_arc_hooks.py <mod_dir>")
@@ -242,7 +310,11 @@ def main() -> None:
 
     check_handwritten_hooks(text)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    dst.write_text("\n".join(build(arcs, aggressors)), encoding="utf-8")
+    rendered = "\n".join(build(arcs, aggressors))
+    if dst.exists():
+        rendered = preserve_unnumbered_arcs(dst.read_text(encoding="utf-8"), rendered)
+    dst.write_text(rendered, encoding="utf-8", newline="\n")
+    write_on_actions(mod)
     print(
         f"wrote {dst} ({len(arcs)} arcs, aggressors "
         f"{', '.join(aggressors[a] for a in sorted(aggressors))})"
