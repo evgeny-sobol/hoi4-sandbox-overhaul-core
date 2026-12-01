@@ -4,9 +4,9 @@
 Usage (from the core repo root):
   python tools/sync_core.py [--check]
 
-Copies every tracked core file under common/, docs/gdd shared systems,
-.scratch/scripts/extract_sandbox.py, AGENTS.md, .agents/rules/,
-prepare-release.ps1 and .gitattributes into:
+Copies every tracked core file under common/, events/, localisation/,
+docs/gdd shared systems, .scratch/scripts/extract_sandbox.py, AGENTS.md,
+.agents/rules/, prepare-release.ps1 and .gitattributes into:
   _sandbox and _sandbox-r56 (paths resolved via MODS_ROOT env or the
   default Paradox mod folder layout on this machine).
 
@@ -137,6 +137,16 @@ def core_files() -> list[Path]:
             if p.is_file() and p.suffix in (".hsl", ".hml"):
                 rel = p.relative_to(CORE).as_posix()
                 if not under_excluded_tree(rel):
+                    out.append(p)
+    # localisation/: core owns the shared localisation tables for all languages
+    # (99_sandbox_l_<lang>.yml); mod-specific localisation files, if any, stay
+    # per-mod because no copy of them exists under core/localisation/.
+    localisation = CORE / "localisation"
+    if localisation.is_dir():
+        for p in sorted(localisation.rglob("*")):
+            if p.is_file() and p.suffix == ".yml":
+                rel = p.relative_to(CORE).as_posix()
+                if rel not in EXCLUDE and not under_excluded_tree(rel):
                     out.append(p)
     for rel in SHARED_GDD + SHARED_MISC:
         if under_excluded_tree(rel):
