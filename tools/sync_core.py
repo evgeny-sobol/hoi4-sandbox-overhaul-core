@@ -35,8 +35,10 @@ The per-mod catalogs also hold the mod-specific hooks the shared core calls
 but cannot define itself, because they reference per-mod content ids:
   sandbox_delay_capped_cw_missions_mod() (called from the core weekly
     mission-delay loop; the core keeps only vanilla mission ids)
-  sandbox_afg_bop_cw_fuse_ready / sandbox_retry_afg_bop_civil_war_fuse
-    (Rt56-only AFG BoP; the trigger lives in the trigger catalog)
+
+Content that only one mod has (for example the Rt56 AFG BoP civil-war fuse in
+the r56 catalog) is never named by core. It is reached only through the mod's
+own sandbox_arc_on_weekly() hook.
 """
 from __future__ import annotations
 
@@ -66,6 +68,8 @@ EXPECTED_ONLY_CORE = {
     "common/on_actions/99_sandbox_core_on_actions.hsl",
 }
 
+# check_cw_fuses.py is shared; its baseline (check_cw_fuses_baseline) is per-mod
+# and is never synced: each mod's baseline is built from its own merged roots.
 SHARED_MISC = [
     ".scratch/scripts/check_acceptance_static.py",
     ".scratch/scripts/check_derail_arms.py",
@@ -73,7 +77,6 @@ SHARED_MISC = [
     ".scratch/scripts/check_if_else.py",
     ".scratch/scripts/check_join_lever.py",
     ".scratch/scripts/check_cw_fuses.py",
-    ".scratch/scripts/check_cw_fuses_baseline",
     ".scratch/scripts/check_economic_posture.py",
     ".scratch/scripts/check_economic_posture_baseline",
     ".scratch/scripts/check_peak_coverage.py",
