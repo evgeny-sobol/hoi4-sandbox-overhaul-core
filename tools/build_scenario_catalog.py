@@ -805,7 +805,47 @@ def spec_aggressors(specs: list[tuple[str, dict]]) -> set[str]:
 
 SCENARIO_HSL_REL = Path("common/scripted_effects/99_sandbox_scenarios.hsl")
 GEN_HSL_REL = Path("common/scripted_effects/99_sandbox_scenarios_gen.hsl")
+RESTRAINT_HSL_REL = Path("common/ai_strategy/99_sandbox_scenario_restraint_gen.hsl")
 LABEL_RE = re.compile(r"\$sandbox_log_sc\((sc_goal|sc_justify),\s*([A-Za-z_0-9]+)\)")
+
+
+def render_restraint_hsl(specs: list[tuple[str, dict]]) -> str:
+    """Emit per-target war-restraint ai_strategy blocks for all arc target tags."""
+    tags: set[str] = set()
+    for _, data in specs:
+        targets = data.get("targets") or {}
+        for variant in targets.values():
+            if isinstance(variant, list):
+                for tag in variant:
+                    if isinstance(tag, str) and TAG_RE.match(tag):
+                        tags.add(tag)
+    lines = [
+        "# Generated from docs/scenarios/*.toml by core/tools/build_scenario_catalog.py -",
+        "# do not edit by hand. Per-target war-declaration restraint (spec .scratch/force-assessment).",
+        "",
+    ]
+    for tag in sorted(tags):
+        lines.extend([
+            f"sandbox_restraint_{tag}:",
+            "  allowed:",
+            "    always()",
+            "  enable:",
+            "    is_live_scenario_aggressor()",
+            f"    country_exists({tag})",
+            f"    {tag} in global.sandbox_targets[]",
+            f"    {tag}->has_country_flag(sandbox_scenario_hold)",
+            "  abort_when_not_enabled()",
+            "  ai_strategy:",
+            "    type(declare_war)",
+            f"    id({tag})",
+            "    value(-2000)",
+            "  ai_strategy:",
+            "    type(conquer)",
+            f"    id({tag})",
+            "    value(-200)",
+            "",
+        ])
+    return "\n".join(lines)
 
 
 def expected_labels(specs: list[tuple[str, dict]]) -> dict[str, set[str]]:
@@ -1383,6 +1423,10 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     (mod_dir / CATALOG_REL).write_text(catalog, encoding="utf-8")
     gen_text = render_gen_hsl(specs)
     (mod_dir / GEN_HSL_REL).write_text(gen_text, encoding="utf-8")
+    restraint_text = render_restraint_hsl(specs)
+    restraint_path = mod_dir / RESTRAINT_HSL_REL
+    restraint_path.parent.mkdir(parents=True, exist_ok=True)
+    restraint_path.write_text(restraint_text, encoding="utf-8")
     expected, gerrs = expected_boosts(mod_dir, specs)
     errors.extend(gerrs)
     suppressed = expected_suppress(specs)
@@ -1452,6 +1496,12 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
         errors.append(f"missing generated mechanics ({GEN_HSL_REL.as_posix()}); run build")
     elif have_gen.read_text(encoding="utf-8") != want_gen:
         errors.append(f"stale generated mechanics ({GEN_HSL_REL.as_posix()}); run build")
+    want_restraint = render_restraint_hsl(specs)
+    have_restraint = mod_dir / RESTRAINT_HSL_REL
+    if not have_restraint.is_file():
+        errors.append(f"missing generated restraint ({RESTRAINT_HSL_REL.as_posix()}); run build")
+    elif have_restraint.read_text(encoding="utf-8") != want_restraint:
+        errors.append(f"stale generated restraint ({RESTRAINT_HSL_REL.as_posix()}); run build")
     expected, gerrs = expected_boosts(mod_dir, specs)
     errors.extend(gerrs)
     suppressed = expected_suppress(specs)
