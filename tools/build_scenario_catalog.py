@@ -830,7 +830,7 @@ def render_restraint_hsl(specs: list[tuple[str, dict]]) -> str:
             "  allowed:",
             "    always()",
             "  enable:",
-            "    is_live_scenario_aggressor()",
+            "    is_live_scenario_driving_aggressor()",
             f"    country_exists({tag})",
             f"    {tag} in global.sandbox_targets[]",
             f"    {tag}->has_country_flag(sandbox_scenario_hold)",
