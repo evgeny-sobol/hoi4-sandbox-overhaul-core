@@ -103,6 +103,7 @@ SHARED_MISC = [
 # Per-mod files: never overwritten by the sync. The scenario catalogs plus
 # the Rt56-diverged opinion/scorer files (vanilla scale vs Rt56 scale).
 EXCLUDE = {
+    "common/ai_strategy/99_sandbox_scenario_restraint_gen.hsl",
     "common/scripted_effects/99_sandbox_scenarios.hsl",
     "common/scripted_triggers/99_sandbox_scenario_triggers.hsl",
     "common/game_rules/99_sandbox_scenario_rules.hsl",
