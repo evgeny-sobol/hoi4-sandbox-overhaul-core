@@ -935,6 +935,14 @@ def test_romania_graph_alias() -> None:
     assert b.include_path_for(Path("mod"), "ROM").name == "romania.include"
 
 
+def test_persia_graph_alias() -> None:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog as b
+    assert b.graph_path_for(Path("mod"), "PER").name == "persia.md"
+    assert b.include_path_for(Path("mod"), "PER").name == "persia.include"
+
+
 AFTER_GRAPH = """\
 # GER_root
 
