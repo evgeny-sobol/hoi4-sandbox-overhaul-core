@@ -45,6 +45,7 @@ GRAPH_ALIASES = {
     "POL": "poland",
     "ROM": "romania",
     "PER": "persia",
+    "TUR": "turkey",
 }
 
 DEFAULT_VANILLA = Path(r"C:\Games\Steam\steamapps\common\Hearts of Iron IV")
