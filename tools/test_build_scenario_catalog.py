@@ -1470,6 +1470,25 @@ def test_yugoslavia_graph_alias() -> None:
     assert run(mod, "--check").returncode == 0
 
 
+def test_saudi_arabia_graph_alias() -> None:
+    # SAU has no sau.md graph: the alias resolves the saudi_arabia stem
+    # for both the graph read and the splice include (Rt56 Arabian
+    # Expansion arc).
+    graph = GRAPH.replace("GER_", "SAU_")
+    include = INCLUDE.replace("GER_", "SAU_")
+    spec = GOOD_SPEC.replace('aggressor = "GER"', 'aggressor = "SAU"').replace("GER_", "SAU_")
+    mod = make_mod({"axis_expansion.toml": spec}, graph=graph, include=include)
+    (mod / "docs" / "gdd" / "National Focuses" / "germany.md").rename(
+        mod / "docs" / "gdd" / "National Focuses" / "saudi_arabia.md")
+    (mod / "common" / "national_focus" / "germany.include").rename(
+        mod / "common" / "national_focus" / "saudi_arabia.include")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "saudi_arabia.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost()" in focus_block(inc, "SAU_anschluss")
+    assert run(mod, "--check").returncode == 0
+
+
 def test_tree_non_string_fails() -> None:
     bad = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\ntree = 9')
     mod = make_mod({"axis_expansion.toml": bad})
