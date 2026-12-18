@@ -28,7 +28,10 @@ from pathlib import Path
 STATUSES = ("ready", "draft")
 TAG_RE = re.compile(r"^[A-Z]{3}$")
 FUNC_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
-FOCUS_ID_RE = re.compile(r"\b[A-Z]{2,4}_[A-Za-z0-9_]+\b")
+STEM_RE = re.compile(r"^[A-Za-z0-9_]+$")
+# Focus ids are TAG_rest, with an optional lowercase namespace prefix for
+# Rt56 wuw trees (wuw_HUN_...); the whole id must match, not just its tail.
+FOCUS_ID_RE = re.compile(r"\b(?:[a-z]+_)?[A-Z]{2,4}_[A-Za-z0-9_]+\b")
 JOIN_FILTERS = frozenset({"same_ideology", "same_continent"})
 
 # Aggressor tag -> focus-graph file stem in docs/gdd/National Focuses/.
@@ -49,6 +52,30 @@ GRAPH_ALIASES = {
     "BRA": "brazil",
     "CHI": "china_nationalist_sea",
 }
+
+
+def stem_for(aggressor: str, data: dict | None = None) -> str:
+    """Focus-tree file stem for an arc: the spec's optional `tree` override
+    wins over GRAPH_ALIASES. One tag can run different trees per mod (Rt56
+    Hungary plays hungary_wuw while vanilla Hungary plays hungary); the
+    stem names both the graph (<tree>.md) and the splice include
+    (<tree>.include)."""
+    if data is not None:
+        tree = data.get("tree")
+        if isinstance(tree, str) and tree:
+            return tree
+    return GRAPH_ALIASES.get(aggressor, aggressor.lower())
+
+
+def tree_stems(specs: list[tuple[str, dict]]) -> dict[str, str]:
+    """Aggressor -> tree stem, first spec wins (conflicts are errors in
+    validate_against, so every wired arc for an aggressor shares a stem)."""
+    stems: dict[str, str] = {}
+    for _, data in specs:
+        agg = data.get("aggressor")
+        if isinstance(agg, str) and agg not in stems:
+            stems[agg] = stem_for(agg, data)
+    return stems
 
 DEFAULT_VANILLA = Path(r"C:\Games\Steam\steamapps\common\Hearts of Iron IV")
 
@@ -143,6 +170,12 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
     key = data.get("key", None)
     if key is not None and (not isinstance(key, str) or not FUNC_NAME_RE.match(key)):
         errors.append(f"{name}: key must be an identifier naming the pin trigger and pick label")
+
+    # Optional focus-tree stem override (per-mod trees for one tag, e.g.
+    # Rt56 Hungary on hungary_wuw): absence keeps the GRAPH_ALIASES stem.
+    tree = data.get("tree", None)
+    if tree is not None and (not isinstance(tree, str) or not STEM_RE.match(tree)):
+        errors.append(f"{name}: tree must be a focus-tree file stem identifier")
 
     # Optional DLC gate (ADR-0014): absence or an empty list means no gate.
     has_dlc = data.get("has_dlc", [])
@@ -283,7 +316,7 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
         errors.append(f"{name}: suppress focuses are also in a path: {clash}")
 
     if isinstance(aggressor, str) and TAG_RE.match(aggressor) and (key_focuses or suppress or key_after):
-        stem = GRAPH_ALIASES.get(aggressor, aggressor.lower())
+        stem = stem_for(aggressor, data)
         graph_path = graphs_dir / f"{stem}.md"
         if not graph_path.is_file():
             tried = stem if stem in GRAPH_ALIASES.values() or stem == aggressor.lower() else stem
@@ -455,8 +488,8 @@ def boost_set(keys: list[str], prereq: dict[str, set[str]], excl: set[tuple[str,
     return need
 
 
-def graph_path_for(mod_dir: Path, aggressor: str) -> Path:
-    stem = GRAPH_ALIASES.get(aggressor, aggressor.lower())
+def graph_path_for(mod_dir: Path, aggressor: str, stem: str | None = None) -> Path:
+    stem = stem or GRAPH_ALIASES.get(aggressor, aggressor.lower())
     return mod_dir / "docs" / "gdd" / "National Focuses" / f"{stem}.md"
 
 
@@ -595,7 +628,7 @@ def render_catalog(specs: list[tuple[str, dict]], graphs: dict[str, tuple[dict, 
     ]
     for agg in ordered_aggs:
         arcs = by_agg[agg]
-        stem = GRAPH_ALIASES.get(agg, agg.lower())
+        stem = stem_for(agg, arcs[0][1] if arcs else None)
         country = COUNTRY_NAMES.get(agg, stem.capitalize())
         out.append(f"## {country}")
         out.append("")
@@ -846,8 +879,8 @@ def apply_splice_file(path: Path, expected: dict[str, list[tuple[int, frozenset 
     return added, removed, errors
 
 
-def include_path_for(mod_dir: Path, aggressor: str) -> Path:
-    stem = GRAPH_ALIASES.get(aggressor, aggressor.lower())
+def include_path_for(mod_dir: Path, aggressor: str, stem: str | None = None) -> Path:
+    stem = stem or GRAPH_ALIASES.get(aggressor, aggressor.lower())
     return mod_dir / "common" / "national_focus" / f"{stem}.include"
 
 
@@ -1368,9 +1401,10 @@ def stale_graph_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str
         for _, data in specs:
             agg = data["aggressor"]
             newest[agg] = max(newest.get(agg, 0.0), mtime)
+    stems = tree_stems(specs)
     errors = []
     for agg in sorted(newest):
-        graph = graph_path_for(mod_dir, agg)
+        graph = graph_path_for(mod_dir, agg, stems.get(agg))
         if graph.is_file() and graph.stat().st_mtime < newest[agg]:
             errors.append(
                 f"stale focus graph for {agg}: export focus graphs first "
@@ -1410,7 +1444,7 @@ def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[
             continue
         agg = data["aggressor"]
         if agg not in graphs:
-            graph = graph_path_for(mod_dir, agg)
+            graph = graph_path_for(mod_dir, agg, stem_for(agg, data))
             if not graph.is_file():
                 errors.append(f"no focus graph for aggressor {agg}")
                 continue
@@ -1536,7 +1570,8 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     errors.extend(stale_graph_errors(mod_dir, specs))
     if errors:
         return count, errors
-    graphs = {agg: load_graph(graph_path_for(mod_dir, agg)) for agg in {d["aggressor"] for _, d in specs}}
+    stems = tree_stems(specs)
+    graphs = {agg: load_graph(graph_path_for(mod_dir, agg, stems.get(agg))) for agg in {d["aggressor"] for _, d in specs}}
     catalog = render_catalog(specs, graphs)
     (mod_dir / CATALOG_REL).write_text(catalog, encoding="utf-8")
     gen_text = render_gen_hsl(specs)
@@ -1556,7 +1591,7 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
         return count, errors
     changed = 0
     for agg in sorted(set(expected) | set(suppressed) | spec_aggressors(specs)):
-        inc = include_path_for(mod_dir, agg)
+        inc = include_path_for(mod_dir, agg, stems.get(agg))
         if not inc.is_file():
             errors.append(f"no include file for aggressor {agg} ({inc.name})")
             continue
@@ -1574,7 +1609,15 @@ def validate_against(specs: list[tuple[str, dict]], mod_dir: Path, vanilla_root:
     errors: list[str] = []
     seen_ids: dict[str, str] = {}
     seen_numbers: dict[int, str] = {}
+    seen_trees: dict[str, str] = {}
     for name, data in specs:
+        agg = data.get("aggressor")
+        if isinstance(agg, str):
+            stem = stem_for(agg, data)
+            if agg in seen_trees and seen_trees[agg] != stem:
+                errors.append(f"{name}: tree {stem!r} conflicts with {seen_trees[agg]!r} already used for {agg} (one tree stem per aggressor per mod)")
+            else:
+                seen_trees[agg] = stem
         if isinstance(data.get("id"), str):
             if data["id"] in seen_ids:
                 errors.append(f"{name}: duplicate spec id {data['id']!r} (also in {seen_ids[data['id']]})")
@@ -1601,7 +1644,8 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     errors.extend(stale_graph_errors(mod_dir, specs))
     if errors:
         return count, errors
-    graphs = {agg: load_graph(graph_path_for(mod_dir, agg)) for agg in {d["aggressor"] for _, d in specs}}
+    stems = tree_stems(specs)
+    graphs = {agg: load_graph(graph_path_for(mod_dir, agg, stems.get(agg))) for agg in {d["aggressor"] for _, d in specs}}
     want_catalog = render_catalog(specs, graphs)
     have_path = mod_dir / CATALOG_REL
     if not have_path.is_file():
@@ -1625,7 +1669,7 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     suppressed = expected_suppress(specs)
     errors.extend(coverage(mod_dir, specs))
     for agg in sorted(set(expected) | set(suppressed) | spec_aggressors(specs)):
-        inc = include_path_for(mod_dir, agg)
+        inc = include_path_for(mod_dir, agg, stems.get(agg))
         if not inc.is_file():
             errors.append(f"no include file for aggressor {agg} ({inc.name})")
             continue

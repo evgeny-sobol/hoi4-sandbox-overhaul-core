@@ -1401,6 +1401,46 @@ def test_unknown_path_variant_fails() -> None:
     assert "not targets keys" in r.stdout
 
 
+def test_tree_override_uses_named_graph_and_include() -> None:
+    # Per-spec tree stem: the arc reads its named graph and splices its
+    # named include, not the aggressor's default alias target (the Rt56
+    # Hungary arc runs on hungary_wuw while vanilla Hungary uses hungary).
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\ntree = "germany_alt"')
+    mod = make_mod({"axis_expansion.toml": spec})
+    (mod / "docs" / "gdd" / "National Focuses" / "germany.md").rename(
+        mod / "docs" / "gdd" / "National Focuses" / "germany_alt.md")
+    (mod / "common" / "national_focus" / "germany.include").rename(
+        mod / "common" / "national_focus" / "germany_alt.include")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "germany_alt.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost()" in focus_block(inc, "GER_anschluss")
+    assert run(mod, "--check").returncode == 0
+
+
+def test_wuw_prefixed_focus_ids_pass_validation() -> None:
+    # Rt56 wuw trees namespace their focuses wuw_<TAG>_...; the graph id
+    # scan must see the whole id, not just the uppercase tail.
+    graph = FORK_GRAPH.replace("GER_fork_", "wuw_GER_fork_")
+    include = FORK_INCLUDE.replace("GER_fork_", "wuw_GER_fork_")
+    spec = FORK_SPEC.replace("GER_fork_", "wuw_GER_fork_")
+    mod = make_mod({"fork_probe.toml": spec}, graph=graph, include=include,
+                   hsl=default_hsl(9))
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "germany.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost()" in focus_block(inc, "wuw_GER_fork_a")
+    assert run(mod, "--check").returncode == 0
+
+
+def test_tree_non_string_fails() -> None:
+    bad = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\ntree = 9')
+    mod = make_mod({"axis_expansion.toml": bad})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "tree" in r.stdout
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
