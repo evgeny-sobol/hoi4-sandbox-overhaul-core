@@ -358,6 +358,7 @@ gen_axis_expansion_set_targets():
     global.&sandbox_targets[].add(ENG)
 
 gen_axis_expansion_seed():
+  global.&sandbox_scenario_civil_war_max_months = 12
   GER:
     sandbox_seed_from_targets()
 
@@ -941,6 +942,58 @@ def test_persia_graph_alias() -> None:
     import build_scenario_catalog as b
     assert b.graph_path_for(Path("mod"), "PER").name == "persia.md"
     assert b.include_path_for(Path("mod"), "PER").name == "persia.include"
+
+
+def test_civil_war_max_months_absent_stamps_default_12() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "global.&sandbox_scenario_civil_war_max_months = 12" in gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_civil_war_max_months_declared_stamps_value() -> None:
+    spec = GOOD_SPEC.replace(
+        'notes = "Rationale."',
+        'notes = "Rationale."\n\n[gate]\ncivil_war_max_months = 24')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "global.&sandbox_scenario_civil_war_max_months = 24" in gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_civil_war_max_months_with_hold_stamps_value() -> None:
+    spec = GOOD_SPEC.replace(
+        'notes = "Rationale."',
+        'notes = "Rationale."\n\n[gate]\nhold_ideology = "neutrality"'
+        '\nhold_max_months = 30\nhold_reason = "no_regime_change"'
+        '\ncivil_war_max_months = 18')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "global.&sandbox_scenario_civil_war_max_months = 18" in gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_civil_war_max_months_below_12_fails() -> None:
+    spec = GOOD_SPEC.replace(
+        'notes = "Rationale."',
+        'notes = "Rationale."\n\n[gate]\ncivil_war_max_months = 6')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "civil_war_max_months" in r.stdout
+
+
+def test_civil_war_max_months_non_int_fails() -> None:
+    spec = GOOD_SPEC.replace(
+        'notes = "Rationale."',
+        'notes = "Rationale."\n\n[gate]\ncivil_war_max_months = "24"')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "civil_war_max_months" in r.stdout
 
 
 AFTER_GRAPH = """\

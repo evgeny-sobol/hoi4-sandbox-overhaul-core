@@ -210,7 +210,12 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
                 lfuncs = data.get("ladder") or {}
                 if not (isinstance(lfuncs.get("crises_func"), str) and isinstance(lfuncs.get("peak_func"), str)):
                     errors.append(f"{name}: gate hold requires ladder crises_func and peak_func")
-            if not hold_present and "ideology" not in gate and "at_phase" not in gate:
+            cw_max = gate.get("civil_war_max_months", None)
+            if cw_max is not None and (not isinstance(cw_max, int)
+                                       or isinstance(cw_max, bool) or cw_max < 12):
+                errors.append(f"{name}: gate.civil_war_max_months must be an integer >= 12")
+            if (not hold_present and "ideology" not in gate and "at_phase" not in gate
+                    and "civil_war_max_months" not in gate):
                 errors.append(f"{name}: gate declares neither the derail pair nor the hold set")
 
     paths = req("paths", list)
@@ -1242,6 +1247,17 @@ def render_joiners(data: dict) -> list[str]:
     return out
 
 
+def civil_war_max_months(data: dict) -> int:
+    """Per-arc civil-war derail cap (ADR-0014): gate.civil_war_max_months
+    when declared (validated >= 12), else the default 12."""
+    gate = data.get("gate")
+    if isinstance(gate, dict):
+        v = gate.get("civil_war_max_months")
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 12:
+            return v
+    return 12
+
+
 def render_gen_hsl(specs: list[tuple[str, dict]]) -> str:
     """Generated mechanics sibling: per-arc functions derived from specs.
 
@@ -1271,6 +1287,10 @@ def render_gen_hsl(specs: list[tuple[str, dict]]) -> str:
                 out.append(f"    global.&sandbox_targets[].add({tgt})")
         out.append("")
         out.append(f"{names['seed']}():")
+        # Stamp the civil-war cap on every seed (declared or the 12-month
+        # default) so a repick never inherits the previous arc's value;
+        # the derail macro reads this global (ADR-0014).
+        out.append(f"  global.&sandbox_scenario_civil_war_max_months = {civil_war_max_months(data)}")
         out.append(f"  {agg}:")
         out.append("    sandbox_seed_from_targets()")
         out.append("")
