@@ -1020,6 +1020,62 @@ def test_china_sea_graph_alias() -> None:
     assert b.include_path_for(Path("mod"), "CHI").name == "china_nationalist_sea.include"
 
 
+KAISER_PROBE_SPEC = """\
+id = "kaiser_probe"
+number = 16
+status = "ready"
+aggressor = "GER"
+key = "kaiser"
+
+targets = { a = ["BEL", "LUX"], b = ["POL"] }
+
+notes = "Kaiser probe."
+
+suppress = ["GER_remilitarize_the_rhineland"]
+
+[ladder]
+crises_at_month = 14
+peak_at_month = 28
+crises_func = "sandbox_fire_kaiser_crises"
+peak_func = "sandbox_fire_kaiser_peak"
+
+[joiners]
+select = "top_n_by_scorer"
+n = 2
+invite_event = "sandbox_probe.4"
+
+[[paths]]
+variants = ["a"]
+focuses = ["GER_anschluss", "GER_demand_sudetenland"]
+
+[[paths]]
+variants = ["b"]
+focuses = ["GER_anschluss"]
+"""
+
+
+def test_multi_arc_aggressor_scopes_boosts_and_suppresses() -> None:
+    # Two wired arcs share aggressor GER: every boost/suppress splice must
+    # carry its own arc number so arc 16's suppress of remilitarize (an
+    # arc-1 key focus) never closes it during arc 1, and vice versa.
+    mod = make_mod(
+        {"axis_expansion.toml": GOOD_SPEC, "kaiser_probe.toml": KAISER_PROBE_SPEC},
+        hsl=default_hsl(1, 16))
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "germany.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost_arc(1)" in inc
+    assert "$ai_scenario_focus_boost_arc(16)" in inc
+    assert "$ai_scenario_focus_boost_variant_arc(16, a)" in inc
+    assert "$ai_scenario_focus_suppress_arc(16)" in inc
+    assert "$ai_scenario_focus_boost()" not in inc
+    assert "$ai_scenario_focus_suppress()" not in inc
+    block = focus_block(inc, "GER_remilitarize_the_rhineland")
+    assert "$ai_scenario_focus_boost_arc(1)" in block
+    assert "$ai_scenario_focus_suppress_arc(16)" in block
+    assert run(mod, "--check").returncode == 0
+
+
 AFTER_GRAPH = """\
 # GER_root
 

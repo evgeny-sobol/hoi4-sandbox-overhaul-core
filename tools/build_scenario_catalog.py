@@ -345,15 +345,28 @@ GATE_MARKER = "$ai_scenario_focus_gate_after"
 FOCUS_LOG_MARKER = "$sandbox_log_sc_focus"
 
 
-def gated_insert(variant: str) -> str:
+def gated_insert(variant: str, number: int = 0) -> str:
+    if number:
+        return f"      +modifier:\n        $ai_scenario_focus_boost_variant_arc({number}, {variant})\n"
     return f"      +modifier:\n        $ai_scenario_focus_boost_variant({variant})\n"
 
 
-def after_insert(after: tuple[str, ...]) -> str:
+def boost_insert(number: int = 0) -> str:
+    # Arc-scoped form (multi-arc aggressors only): the boost holds only
+    # while the named arc is the live scenario. Number 0 keeps the legacy
+    # unscoped shape used for single-arc aggressors.
+    if number:
+        return f"      +modifier:\n        $ai_scenario_focus_boost_arc({number})\n"
+    return BOOST_INSERT
+
+
+def after_insert(after: tuple[str, ...], number: int = 0) -> str:
     lines = ["      +modifier:"]
     for fid in after:
         lines.append(f"        {GATE_MARKER}({fid})")
     lines += ["        factor(5)", "        is_live_scenario_aggressor()"]
+    if number:
+        lines.append(f"        global.sandbox_scenario == {number}")
     return "\n".join(lines) + "\n"
 
 
@@ -364,7 +377,9 @@ def log_insert(focus_id: str) -> str:
 SUPPRESS_MARKER = "$ai_scenario_focus_suppress"
 
 
-def suppress_insert() -> str:
+def suppress_insert(number: int = 0) -> str:
+    if number:
+        return f"      +modifier:\n        $ai_scenario_focus_suppress_arc({number})\n"
     return "      +modifier:\n        $ai_scenario_focus_suppress()\n"
 
 
@@ -620,38 +635,47 @@ def split_include_blocks(text: str) -> list[tuple[str, int, int]]:
     return spans
 
 
-def required_inserts(gate: tuple[frozenset | None, tuple[str, ...]]) -> list[str]:
-    """Canonical splice lines for one focus: plain when shared, one gated
-    modifier per variant in the set, or a completion-gated modifier."""
-    variant, after = gate
-    if after:
-        return [after_insert(after)]
-    if variant is None:
-        return [BOOST_INSERT]
-    return [gated_insert(v) for v in sorted(variant)]
+def required_inserts(gates: list[tuple[int, frozenset | None, tuple[str, ...]]]) -> list[str]:
+    """Canonical splice lines for one focus: one insert set per owning arc
+    (plain when shared, one gated modifier per variant in the set, or a
+    completion-gated modifier). Arc number 0 is the legacy unscoped form
+    for single-arc aggressors; multi-arc aggressors carry real numbers."""
+    out: list[str] = []
+    for number, variant, after in gates:
+        if after:
+            out.append(after_insert(after, number))
+        elif variant is None:
+            out.append(boost_insert(number))
+        else:
+            out.extend(gated_insert(v, number) for v in sorted(variant))
+    return out
 
 
 CANONICAL_RE = re.compile(
     r"      \+modifier:\n(?:"
-    r"        \$ai_scenario_focus_boost(?:_variant)?\([^)\n]*\)"
+    r"        \$ai_scenario_focus_boost(?:_variant_arc|_arc|_variant)?\([^)\n]*\)"
     r"|"
-    r"(?:        \$ai_scenario_focus_gate_after\([^)\n]*\)\n)+        factor\(5\)\n        is_live_scenario_aggressor\(\)"
+    r"(?:        \$ai_scenario_focus_gate_after\([^)\n]*\)\n)+        factor\(5\)\n        is_live_scenario_aggressor\(\)(?:\n        global\.sandbox_scenario == \d+)?"
     r")\n"
 )
 FOCUS_LOG_RE = re.compile(r"    \+completion_reward:\n      \$sandbox_log_sc_focus\([^)\n]*\)\n")
-SUPPRESS_RE = re.compile(r"      \+modifier:\n        \$ai_scenario_focus_suppress\(\)\n")
+SUPPRESS_RE = re.compile(r"      \+modifier:\n        \$ai_scenario_focus_suppress(?:_arc)?\([^)\n]*\)\n")
 
 
-def boost_shape_label(gate: tuple[frozenset | None, tuple[str, ...]]) -> str:
-    variant, after = gate
-    if after:
-        return f"after {sorted(after)}"
-    if variant is None:
-        return "plain"
-    return f"gated {sorted(variant)}"
+def boost_shape_label(gates: list[tuple[int, frozenset | None, tuple[str, ...]]]) -> str:
+    parts: list[str] = []
+    for number, variant, after in gates:
+        if after:
+            base = f"after {sorted(after)}"
+        elif variant is None:
+            base = "plain"
+        else:
+            base = f"gated {sorted(variant)}"
+        parts.append(f"arc {number} {base}" if number else base)
+    return ", ".join(parts)
 
 
-def check_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tuple[str, ...]]], suppressed: set[str]) -> tuple[set[str], set[str], list[str]]:
+def check_splice_file(path: Path, expected: dict[str, list[tuple[int, frozenset | None, tuple[str, ...]]]], suppressed: dict[str, list[int]]) -> tuple[set[str], set[str], list[str]]:
     """Return (missing, unexpected, errors) for one .include file.
 
     Three owned splices: the boost modifier, the sc_focus completion_reward
@@ -685,16 +709,20 @@ def check_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tu
                 errors.append(f"{path.name}: {fid!r} lacks the {want} boost; run build")
         if log_insert(fid) not in block:
             errors.append(f"{path.name}: {fid!r} lacks the sc_focus log; run build")
-        if SUPPRESS_MARKER in block:
-            errors.append(f"{path.name}: {fid!r} is both boosted and suppressed; run build")
+    # Suppress and boost coexist only across arcs (multi-arc aggressors):
+    # scoped inserts each hold under their own arc, so a focus boosted by
+    # one arc and suppressed by another is the expected shape there. A
+    # suppressed-only focus still carrying a boost is drift.
     for fid in sorted(suppressed):
         if fid not in spans:
             errors.append(f"{path.name}: suppressed focus {fid!r} not found")
             continue
         block = text[spans[fid][0]:spans[fid][1]]
-        if suppress_insert() not in block:
-            errors.append(f"{path.name}: {fid!r} lacks the suppress modifier; run build")
-        if BOOST_MARKER in block or GATE_MARKER in block or FOCUS_LOG_MARKER in block:
+        for arc_no in suppressed[fid]:
+            if suppress_insert(arc_no) not in block:
+                errors.append(f"{path.name}: {fid!r} lacks the suppress modifier; run build")
+        if fid not in expected and (
+                BOOST_MARKER in block or GATE_MARKER in block or FOCUS_LOG_MARKER in block):
             errors.append(f"{path.name}: suppressed focus {fid!r} is still boosted; run build")
     for fid in sorted(boosted | logged | suppressed_present):
         if fid not in expected and fid not in suppressed:
@@ -710,7 +738,7 @@ def check_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tu
     return set(expected) - boosted, unexpected, errors
 
 
-def apply_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tuple[str, ...]]], suppressed: set[str]) -> tuple[int, int, list[str]]:
+def apply_splice_file(path: Path, expected: dict[str, list[tuple[int, frozenset | None, tuple[str, ...]]]], suppressed: dict[str, list[int]]) -> tuple[int, int, list[str]]:
     """Converge one .include file to the expected boost + sc_focus + suppress plan.
 
     Returns (added, removed, errors). For a boosted focus the required boost
@@ -728,7 +756,7 @@ def apply_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tu
     def spans() -> dict[str, tuple[int, int]]:
         return {fid: (s, e) for fid, s, e in split_include_blocks(text)}
 
-    for fid in sorted(set(expected) | suppressed):
+    for fid in sorted(set(expected) | set(suppressed)):
         if fid not in spans():
             errors.append(f"{path.name}: expected focus {fid!r} not found")
             continue
@@ -778,24 +806,27 @@ def apply_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tu
                     removed += n1 + n2
                     start, end = spans()[fid]
                     block = text[start:end]
-        if fid in suppressed:
-            if suppress_insert() not in block:
-                pos = block.find(BOOST_ANCHOR + "\n")
-                if pos < 0:
-                    errors.append(f"{path.name}: no splice anchor in {fid!r}")
-                else:
-                    at = start + pos + len(BOOST_ANCHOR) + 1
-                    text = text[:at] + suppress_insert() + text[at:]
-                    added += 1
-                    start, end = spans()[fid]
-                    block = text[start:end]
-        elif SUPPRESS_MARKER in block:
-            new_block, n = SUPPRESS_RE.subn("", block)
-            if n == 0 or SUPPRESS_MARKER in new_block:
-                errors.append(f"{path.name}: non-canonical suppress in {fid!r}; remove by hand")
+        want_sup = {suppress_insert(a) for a in suppressed.get(fid, [])}
+        for ins in sorted(want_sup):
+            if ins in block:
+                continue
+            pos = block.find(BOOST_ANCHOR + "\n")
+            if pos < 0:
+                errors.append(f"{path.name}: no splice anchor in {fid!r}")
             else:
-                text = text[:start] + new_block + text[end:]
+                at = start + pos + len(BOOST_ANCHOR) + 1
+                text = text[:at] + ins + text[at:]
+                added += 1
+                start, end = spans()[fid]
+                block = text[start:end]
+        if SUPPRESS_MARKER in block:
+            for stale in sorted(set(SUPPRESS_RE.findall(block)) - want_sup):
+                text = text[:start] + block.replace(stale, "", 1) + text[spans()[fid][1]:]
                 removed += 1
+                start, end = spans()[fid]
+                block = text[start:end]
+            if SUPPRESS_MARKER in block and SUPPRESS_RE.search(block) is None:
+                errors.append(f"{path.name}: non-canonical suppress in {fid!r}; remove by hand")
     for _fid in [fid for fid, _s, _e in split_include_blocks(text)]:
         start, end = spans()[_fid]
         block = text[start:end]
@@ -1356,8 +1387,22 @@ def is_wired(data: dict) -> bool:
     return isinstance(n, int) and not isinstance(n, bool)
 
 
-def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[str, dict[str, tuple[frozenset | None, tuple[str, ...]]]], list[str]]:
-    """Aggressor -> boost plan (focus -> (variant gate, after gate))."""
+def multi_arc_aggressors(specs: list[tuple[str, dict]]) -> set[str]:
+    """Aggressors carrying more than one wired arc. Their splices are
+    arc-scoped so the arcs never cross-talk (ADR-0014 multi-arc pool)."""
+    nums: dict[str, set[int]] = {}
+    for _, data in specs:
+        if is_wired(data):
+            nums.setdefault(data["aggressor"], set()).add(data["number"])
+    return {agg for agg, ns in nums.items() if len(ns) > 1}
+
+
+def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[str, dict[str, list[tuple[int, frozenset | None, tuple[str, ...]]]]], list[str]]:
+    """Aggressor -> focus -> [(arc number, variant gate, after gate)].
+
+    Arc number 0 is the legacy unscoped entry for single-arc aggressors;
+    multi-arc aggressors carry real numbers and the splicer emits the
+    arc-scoped macro forms."""
     errors: list[str] = []
     graphs: dict[str, tuple[dict, set]] = {}
     for _, data in specs:
@@ -1370,7 +1415,8 @@ def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[
                 errors.append(f"no focus graph for aggressor {agg}")
                 continue
             graphs[agg] = load_graph(graph)
-    out: dict[str, dict[str, tuple[frozenset | None, tuple[str, ...]]]] = {}
+    multi = multi_arc_aggressors(specs)
+    out: dict[str, dict[str, list[tuple[int, frozenset | None, tuple[str, ...]]]]] = {}
     for _, data in specs:
         if not is_wired(data):
             continue
@@ -1380,45 +1426,59 @@ def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[
         prereq, excl = graphs[agg]
         plan, plan_errors = boost_plan(data, prereq, excl)
         errors.extend(plan_errors)
+        number = data["number"] if agg in multi else 0
         merged = out.setdefault(agg, {})
-        for fid, gate in plan.items():
-            if fid not in merged:
-                merged[fid] = gate
-                continue
-            pv, pa = merged[fid]
-            gv, ga = gate
-            variant = None if pv is None or gv is None else pv | gv
-            if not pa or not ga:
-                after: tuple[str, ...] = ()
-            elif pa == ga:
-                after = pa
-            else:
-                errors.append(f"{agg}: conflicting after gates on {fid!r}: {sorted(pa)} vs {sorted(ga)}")
-                after = ()
-            merged[fid] = (variant, after)
-    # A suppressed focus is never boosted: suppressing an OR alternative is
-    # legal because the path reaches its goal through the other branch. The
-    # closure is author-trusted; suppressing a path's key focus is still
-    # rejected by validate_spec.
-    for agg, sup in expected_suppress(specs).items():
+        for fid, (variant, after) in plan.items():
+            merged.setdefault(fid, []).append((number, variant, after))
+    for merged in out.values():
+        for entries in merged.values():
+            entries.sort(key=lambda e: e[0])
+    # A focus suppressed by an arc is never boosted by that same arc:
+    # suppressing an OR alternative is legal because the path reaches its
+    # goal through the other branch. The closure is author-trusted;
+    # suppressing a path's key focus is still rejected by validate_spec.
+    # Cross-arc suppress/boost pairs survive as scoped entries on both
+    # sides (multi-arc aggressors only).
+    for agg, supmap in expected_suppress(specs).items():
         merged = out.get(agg)
         if not merged:
             continue
-        for fid in sup:
-            merged.pop(fid, None)
+        for fid, arcs in supmap.items():
+            entries = merged.get(fid)
+            if not entries:
+                continue
+            kept = [e for e in entries if e[0] not in arcs]
+            if kept:
+                merged[fid] = kept
+            else:
+                del merged[fid]
     return out, errors
 
 
-def expected_suppress(specs: list[tuple[str, dict]]) -> dict[str, set[str]]:
-    """Aggressor -> focus ids whose AI pick is closed for the arc (issue 33)."""
-    out: dict[str, set[str]] = {}
+def expected_suppress(specs: list[tuple[str, dict]]) -> dict[str, dict[str, list[int]]]:
+    """Aggressor -> focus id -> owning arc numbers whose AI pick it closes
+    (issue 33). Number 0 is the legacy unscoped form for single-arc
+    aggressors; multi-arc aggressors carry real arc numbers."""
+    multi = multi_arc_aggressors(specs)
+    out: dict[str, dict[str, list[int]]] = {}
     for _, data in specs:
         if not is_wired(data):
             continue
+        agg = data["aggressor"]
         sup = data.get("suppress", [])
         if not isinstance(sup, list):
             continue
-        out.setdefault(data["aggressor"], set()).update(s for s in sup if isinstance(s, str))
+        number = data["number"] if agg in multi else 0
+        per_focus = out.setdefault(agg, {})
+        for fid in sup:
+            if not isinstance(fid, str):
+                continue
+            arcs = per_focus.setdefault(fid, [])
+            if number not in arcs:
+                arcs.append(number)
+    for per_focus in out.values():
+        for arcs in per_focus.values():
+            arcs.sort()
     return out
 
 
@@ -1500,7 +1560,7 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
         if not inc.is_file():
             errors.append(f"no include file for aggressor {agg} ({inc.name})")
             continue
-        added, removed, serrs = apply_splice_file(inc, expected.get(agg, {}), suppressed.get(agg, set()))
+        added, removed, serrs = apply_splice_file(inc, expected.get(agg, {}), suppressed.get(agg, {}))
         errors.extend(serrs)
         changed += added + removed
     return count, errors
@@ -1569,7 +1629,7 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
         if not inc.is_file():
             errors.append(f"no include file for aggressor {agg} ({inc.name})")
             continue
-        missing, unexpected, serrs = check_splice_file(inc, expected.get(agg, {}), suppressed.get(agg, set()))
+        missing, unexpected, serrs = check_splice_file(inc, expected.get(agg, {}), suppressed.get(agg, {}))
         errors.extend(serrs)
         for fid in sorted(missing):
             errors.append(f"{inc.name}: missing boost on {fid!r}; run build")
