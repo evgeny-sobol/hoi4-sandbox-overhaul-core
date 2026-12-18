@@ -42,6 +42,7 @@ GRAPH_ALIASES = {
     "USA": "usa",
     "FRA": "france",
     "HUN": "hungary",
+    "POL": "poland",
 }
 
 DEFAULT_VANILLA = Path(r"C:\Games\Steam\steamapps\common\Hearts of Iron IV")
@@ -142,6 +143,14 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
     has_dlc = data.get("has_dlc", [])
     if not isinstance(has_dlc, list) or any(not isinstance(d, str) or not d.strip() for d in has_dlc):
         errors.append(f"{name}: has_dlc must be a list of non-empty strings")
+
+    # Optional any-of DLC gate: at least one listed DLC must be owned, for
+    # trees vanilla unlocks under alternative DLCs (e.g. Poland: United and
+    # Ready or No Step Back). Absence or an empty list means no group.
+    has_dlc_any = data.get("has_dlc_any", [])
+    if not isinstance(has_dlc_any, list) or any(
+            not isinstance(d, str) or not d.strip() for d in has_dlc_any):
+        errors.append(f"{name}: has_dlc_any must be a list of non-empty strings")
 
     ladder = req("ladder", dict)
     if isinstance(ladder, dict):
@@ -1136,7 +1145,8 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
 
 def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
                 targets: dict[str, list[str]] | None = None,
-                has_dlc: list[str] | None = None) -> list[str]:
+                has_dlc: list[str] | None = None,
+                has_dlc_any: list[str] | None = None) -> list[str]:
     """Pin branch, eligibility entry and pick log for one arc. Three small
     functions because the hand dispatcher hosts them at three positions.
 
@@ -1154,7 +1164,11 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
       DLC-gated arc is excluded from the pool when any required DLC is absent,
       so each declared name chains onto the same `if` line as
       `and has_dlc("<name>")`. Absence or an empty list leaves the condition
-      unchanged.
+      unchanged. The optional `has_dlc_any` list is the any-of counterpart
+      for trees vanilla unlocks under alternative DLCs: at least one listed
+      DLC must be owned, chained as
+      `(has_dlc("<a>") or has_dlc("<b>"))` on the same line (a single entry
+      needs no group).
 
     The war tests are chained with `and` on the `if` line rather than written as
     separate body lines. HSL compiles a body-level bare condition (including
@@ -1173,6 +1187,11 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
         gate += f" and not {aggressor}->has_war_with({target})"
     for dlc in has_dlc or []:
         gate += f' and has_dlc("{dlc}")'
+    if has_dlc_any:
+        if len(has_dlc_any) == 1:
+            gate += f' and has_dlc("{has_dlc_any[0]}")'
+        else:
+            gate += " and (" + " or ".join(f'has_dlc("{d}")' for d in has_dlc_any) + ")"
 
     return [
         f"{names['pin']}():",
@@ -1276,7 +1295,8 @@ def render_gen_hsl(specs: list[tuple[str, dict]]) -> str:
         out.append("")
         key = data.get("key", None)
         if isinstance(key, str):
-            out.extend(render_pick(names, number, agg, key, data.get("targets"), data.get("has_dlc")))
+            out.extend(render_pick(names, number, agg, key, data.get("targets"),
+                                   data.get("has_dlc"), data.get("has_dlc_any")))
             out.append("")
             if isinstance(data.get("joiners"), dict) and data["joiners"].get("invite_event"):
                 out.extend(render_joiners(data))

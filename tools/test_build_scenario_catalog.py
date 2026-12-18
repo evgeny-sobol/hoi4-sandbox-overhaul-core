@@ -850,6 +850,83 @@ def test_has_dlc_non_string_fails() -> None:
     assert "has_dlc" in r.stdout
 
 
+def test_has_dlc_any_empty_list_emits_no_dlc_gate() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc_any = []')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "has_dlc" not in gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_any_single_entry_gates_eligible() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc_any = ["No Step Back"]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    line = eligible_line(gen)
+    assert line.endswith('and has_dlc("No Step Back"):')
+    assert " or " not in line
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_any_multiple_entries_gate_eligible() -> None:
+    spec = GOOD_SPEC.replace(
+        'key = "axis"',
+        'key = "axis"\nhas_dlc_any = ["Poland: United and Ready", "No Step Back"]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    line = eligible_line(gen)
+    assert 'and (has_dlc("Poland: United and Ready") or has_dlc("No Step Back"))' in line
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_and_any_both_gate_eligible() -> None:
+    spec = GOOD_SPEC.replace(
+        'key = "axis"',
+        'key = "axis"\nhas_dlc = ["Man the Guns"]\nhas_dlc_any = ["Poland: United and Ready", "No Step Back"]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    line = eligible_line(gen)
+    assert 'and has_dlc("Man the Guns")' in line
+    assert 'and (has_dlc("Poland: United and Ready") or has_dlc("No Step Back"))' in line
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_any_not_a_list_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc_any = "No Step Back"')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc_any" in r.stdout
+
+
+def test_has_dlc_any_empty_string_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc_any = ["  "]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc_any" in r.stdout
+
+
+def test_has_dlc_any_non_string_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc_any = [1]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc_any" in r.stdout
+
+
+def test_poland_graph_alias() -> None:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog as b
+    assert b.graph_path_for(Path("mod"), "POL").name == "poland.md"
+    assert b.include_path_for(Path("mod"), "POL").name == "poland.include"
+
+
 AFTER_GRAPH = """\
 # GER_root
 
