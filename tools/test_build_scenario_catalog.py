@@ -1433,6 +1433,24 @@ def test_wuw_prefixed_focus_ids_pass_validation() -> None:
     assert run(mod, "--check").returncode == 0
 
 
+def test_colombia_graph_alias() -> None:
+    # COL has no col.md graph: the alias resolves the colombia stem for
+    # both the graph read and the splice include (Rt56 Gran Colombia).
+    graph = GRAPH.replace("GER_", "COL_")
+    include = INCLUDE.replace("GER_", "COL_")
+    spec = GOOD_SPEC.replace('aggressor = "GER"', 'aggressor = "COL"').replace("GER_", "COL_")
+    mod = make_mod({"axis_expansion.toml": spec}, graph=graph, include=include)
+    (mod / "docs" / "gdd" / "National Focuses" / "germany.md").rename(
+        mod / "docs" / "gdd" / "National Focuses" / "colombia.md")
+    (mod / "common" / "national_focus" / "germany.include").rename(
+        mod / "common" / "national_focus" / "colombia.include")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "colombia.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost()" in focus_block(inc, "COL_anschluss")
+    assert run(mod, "--check").returncode == 0
+
+
 def test_tree_non_string_fails() -> None:
     bad = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\ntree = 9')
     mod = make_mod({"axis_expansion.toml": bad})
