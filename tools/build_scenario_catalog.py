@@ -52,6 +52,7 @@ GRAPH_ALIASES = {
     "BRA": "brazil",
     "CHI": "china_nationalist_sea",
     "COL": "colombia",
+    "YUG": "yugoslavia",
 }
 
 

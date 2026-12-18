@@ -1451,6 +1451,25 @@ def test_colombia_graph_alias() -> None:
     assert run(mod, "--check").returncode == 0
 
 
+def test_yugoslavia_graph_alias() -> None:
+    # YUG has no yug.md graph: the alias resolves the yugoslavia stem
+    # for both the graph read and the splice include (Rt56 Greater
+    # Yugoslavia arc).
+    graph = GRAPH.replace("GER_", "YUG_")
+    include = INCLUDE.replace("GER_", "YUG_")
+    spec = GOOD_SPEC.replace('aggressor = "GER"', 'aggressor = "YUG"').replace("GER_", "YUG_")
+    mod = make_mod({"axis_expansion.toml": spec}, graph=graph, include=include)
+    (mod / "docs" / "gdd" / "National Focuses" / "germany.md").rename(
+        mod / "docs" / "gdd" / "National Focuses" / "yugoslavia.md")
+    (mod / "common" / "national_focus" / "germany.include").rename(
+        mod / "common" / "national_focus" / "yugoslavia.include")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "yugoslavia.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost()" in focus_block(inc, "YUG_anschluss")
+    assert run(mod, "--check").returncode == 0
+
+
 def test_tree_non_string_fails() -> None:
     bad = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\ntree = 9')
     mod = make_mod({"axis_expansion.toml": bad})
