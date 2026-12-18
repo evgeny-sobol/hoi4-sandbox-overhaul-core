@@ -138,6 +138,11 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
     if key is not None and (not isinstance(key, str) or not FUNC_NAME_RE.match(key)):
         errors.append(f"{name}: key must be an identifier naming the pin trigger and pick label")
 
+    # Optional DLC gate (ADR-0014): absence or an empty list means no gate.
+    has_dlc = data.get("has_dlc", [])
+    if not isinstance(has_dlc, list) or any(not isinstance(d, str) or not d.strip() for d in has_dlc):
+        errors.append(f"{name}: has_dlc must be a list of non-empty strings")
+
     ladder = req("ladder", dict)
     if isinstance(ladder, dict):
         for key in ("crises_at_month", "peak_at_month"):
@@ -1130,11 +1135,12 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
 
 
 def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
-                targets: dict[str, list[str]] | None = None) -> list[str]:
+                targets: dict[str, list[str]] | None = None,
+                has_dlc: list[str] | None = None) -> list[str]:
     """Pin branch, eligibility entry and pick log for one arc. Three small
     functions because the hand dispatcher hosts them at three positions.
 
-    Eligibility has two parts:
+    Eligibility has three parts:
 
     * the aggressor exists and is run by the AI - the director's levers all act
       on AI countries, so a human aggressor would be an arc nobody drives
@@ -1143,7 +1149,12 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
       variant of the arc (issue 04). Strict, not per variant: an arc that is
       already at war with one of its declared enemies has lost the ladder for
       that enemy, and the director would rather skip the arc than hand the
-      session a war it did not ignite.
+      session a war it did not ignite;
+    * every DLC in the spec's optional `has_dlc` list is owned (ADR-0014): a
+      DLC-gated arc is excluded from the pool when any required DLC is absent,
+      so each declared name chains onto the same `if` line as
+      `and has_dlc("<name>")`. Absence or an empty list leaves the condition
+      unchanged.
 
     The war tests are chained with `and` on the `if` line rather than written as
     separate body lines. HSL compiles a body-level bare condition (including
@@ -1160,6 +1171,8 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
     gate = f"country_exists({aggressor}) and {aggressor}->is_ai(yes)"
     for target in seen:
         gate += f" and not {aggressor}->has_war_with({target})"
+    for dlc in has_dlc or []:
+        gate += f' and has_dlc("{dlc}")'
 
     return [
         f"{names['pin']}():",
@@ -1263,7 +1276,7 @@ def render_gen_hsl(specs: list[tuple[str, dict]]) -> str:
         out.append("")
         key = data.get("key", None)
         if isinstance(key, str):
-            out.extend(render_pick(names, number, agg, key, data.get("targets")))
+            out.extend(render_pick(names, number, agg, key, data.get("targets"), data.get("has_dlc")))
             out.append("")
             if isinstance(data.get("joiners"), dict) and data["joiners"].get("invite_event"):
                 out.extend(render_joiners(data))

@@ -373,10 +373,6 @@ gen_axis_expansion_tick():
           global.&sandbox_scenario_phase = 2
           $sandbox_log_sc(sc_phase, peak)
           sandbox_fire_axis_peak()
-        elif GER->is_ai(no):
-          global.&sandbox_scenario_phase = 2
-          $sandbox_log_sc(sc_phase, peak)
-          sandbox_fire_axis_peak()
         elif global.sandbox_scenario_arc_months >= 36:
           global.&sandbox_scenario_phase = 2
           $sandbox_log_sc(sc_phase, peak)
@@ -384,10 +380,6 @@ gen_axis_expansion_tick():
     else:
       GER:
         if has_completed_focus(GER_demand_sudetenland):
-          global.&sandbox_scenario_phase = 2
-          $sandbox_log_sc(sc_phase, peak)
-          sandbox_fire_axis_peak()
-        elif GER->is_ai(no):
           global.&sandbox_scenario_phase = 2
           $sandbox_log_sc(sc_phase, peak)
           sandbox_fire_axis_peak()
@@ -489,12 +481,13 @@ gen_axis_expansion_pin():
     global.&sandbox_scenario = 1
 
 gen_axis_expansion_eligible():
-  if country_exists(GER):
+  if country_exists(GER) and GER->is_ai(yes) and not GER->has_war_with(CZE) and not GER->has_war_with(POL) and not GER->has_war_with(FRA) and not GER->has_war_with(ENG):
     eligible[].add(1)
 
 gen_axis_expansion_pick_log():
   if global.sandbox_scenario == 1:
     $sandbox_log_sc(sc_pick, axis)
+
 
 sandbox_select_axis_joiners():
   global.&scenario_join_same_ideology = 0
@@ -773,6 +766,88 @@ def test_hold_gate_partial_fields_fail() -> None:
     r = run(mod)
     assert r.returncode == 1, r.stdout
     assert "hold fields come as a set" in r.stdout
+
+
+def eligible_line(gen: str, func: str = "gen_axis_expansion_eligible():") -> str:
+    lines = gen.splitlines()
+    return lines[lines.index(func) + 1]
+
+
+def test_has_dlc_absent_emits_no_dlc_gate() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "has_dlc" not in gen
+    assert eligible_line(gen) == (
+        "  if country_exists(GER) and GER->is_ai(yes)"
+        " and not GER->has_war_with(CZE) and not GER->has_war_with(POL)"
+        " and not GER->has_war_with(FRA) and not GER->has_war_with(ENG):"
+    )
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_empty_list_emits_no_dlc_gate() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = []')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "has_dlc" not in gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_single_entry_gates_eligible() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = ["Man the Guns"]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    line = eligible_line(gen)
+    assert 'and has_dlc("Man the Guns")' in line
+    assert line.endswith('and has_dlc("Man the Guns"):')
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_multiple_entries_gate_eligible() -> None:
+    spec = GOOD_SPEC.replace(
+        'key = "axis"', 'key = "axis"\nhas_dlc = ["Man the Guns", "La Resistance"]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    line = eligible_line(gen)
+    assert line.count('has_dlc("') == 2
+    assert 'and has_dlc("Man the Guns") and has_dlc("La Resistance")' in line
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_not_a_list_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = "Man the Guns"')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc" in r.stdout
+
+
+def test_has_dlc_empty_string_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = [""]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc" in r.stdout
+
+
+def test_has_dlc_whitespace_string_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = ["  "]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc" in r.stdout
+
+
+def test_has_dlc_non_string_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = [1]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc" in r.stdout
 
 
 AFTER_GRAPH = """\
@@ -1078,7 +1153,7 @@ def test_three_variants_roll_and_tick() -> None:
     assert "has_completed_focus(GER_a2)" in gen
     assert "has_completed_focus(GER_b2)" in gen
     assert "global.sandbox_scenario_arc_months >= 36" in gen
-    assert "->is_ai(no)" in gen
+    assert "->is_ai(no)" not in gen
 
 
 def test_uncovered_variant_fails() -> None:
