@@ -1004,6 +1004,14 @@ def test_turkey_graph_alias() -> None:
     assert b.include_path_for(Path("mod"), "TUR").name == "turkey.include"
 
 
+def test_brazil_graph_alias() -> None:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog as b
+    assert b.graph_path_for(Path("mod"), "BRA").name == "brazil.md"
+    assert b.include_path_for(Path("mod"), "BRA").name == "brazil.include"
+
+
 AFTER_GRAPH = """\
 # GER_root
 
