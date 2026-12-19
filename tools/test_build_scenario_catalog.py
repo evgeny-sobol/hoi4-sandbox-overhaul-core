@@ -9,6 +9,7 @@ Usage:
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -197,8 +198,29 @@ def default_hsl(*scenarios: int) -> str:
     return "\n".join(lines)
 
 
+def tree_from_graph(graph: str) -> str:
+    """Compiled-tree stand-in for a graph fixture: one prerequisite block per
+    edge, except that mutually exclusive parents share one (they can only be
+    alternatives). Tests of other OR blocks pass their own tree."""
+    ids = dict(re.findall(r'(n\d+)[\(\[\{]+"([^"]+)"', graph))
+    pre: dict[str, list[str]] = {f: [] for f in ids.values()}
+    mutex: dict[str, list[str]] = {f: [] for f in ids.values()}
+    for a, kind, b in re.findall(r"^\s*(n\d+)\s*(-->|x--x)\s*(n\d+)", graph, re.M):
+        (pre if kind == "-->" else mutex)[ids[b]].append(ids[a])
+    out = ["focus_tree = {"]
+    for focus in ids.values():
+        out.append(f"\tfocus = {{\n\t\tid = {focus}")
+        parents = pre[focus]
+        forked = any(m in parents for p in parents for m in mutex[p])
+        for block in ([parents] if forked else [[p] for p in parents]):
+            out.append(f"\t\tprerequisite = {{ {' '.join(f'focus = {p}' for p in block)} }}")
+        out += [f"\t\tmutually_exclusive = {{ focus = {m} }}" for m in mutex[focus]]
+        out.append("\t}")
+    return "\n".join(out + ["}"]) + "\n"
+
+
 def make_mod(spec_files: dict[str, str], graph: str = GRAPH, include: str = INCLUDE,
-             hsl: str | None = None) -> Path:
+             hsl: str | None = None, tree: str | None = None) -> Path:
     tmp = Path(tempfile.mkdtemp(prefix="spec-test-"))
     (tmp / "docs" / "scenarios").mkdir(parents=True)
     (tmp / "docs" / "gdd" / "National Focuses").mkdir(parents=True)
@@ -208,6 +230,8 @@ def make_mod(spec_files: dict[str, str], graph: str = GRAPH, include: str = INCL
         (tmp / "docs" / "scenarios" / name).write_text(textwrap.dedent(body), encoding="utf-8")
     (tmp / "docs" / "gdd" / "National Focuses" / "germany.md").write_text(graph, encoding="utf-8")
     (tmp / "common" / "national_focus" / "germany.include").write_text(include, encoding="utf-8")
+    (tmp / "common" / "national_focus" / "germany.txt").write_text(
+        tree_from_graph(graph) if tree is None else tree, encoding="utf-8")
     (tmp / "common" / "scripted_effects" / "99_sandbox_scenarios.hsl").write_text(
         default_hsl() if hsl is None else hsl, encoding="utf-8")
     return tmp
@@ -1411,6 +1435,8 @@ def test_tree_override_uses_named_graph_and_include() -> None:
         mod / "docs" / "gdd" / "National Focuses" / "germany_alt.md")
     (mod / "common" / "national_focus" / "germany.include").rename(
         mod / "common" / "national_focus" / "germany_alt.include")
+    (mod / "common" / "national_focus" / "germany.txt").rename(
+        mod / "common" / "national_focus" / "germany_alt.txt")
     r = run(mod)
     assert r.returncode == 0, r.stdout + r.stderr
     inc = (mod / "common" / "national_focus" / "germany_alt.include").read_text(encoding="utf-8")
@@ -1444,6 +1470,8 @@ def test_colombia_graph_alias() -> None:
         mod / "docs" / "gdd" / "National Focuses" / "colombia.md")
     (mod / "common" / "national_focus" / "germany.include").rename(
         mod / "common" / "national_focus" / "colombia.include")
+    (mod / "common" / "national_focus" / "germany.txt").rename(
+        mod / "common" / "national_focus" / "colombia.txt")
     r = run(mod)
     assert r.returncode == 0, r.stdout + r.stderr
     inc = (mod / "common" / "national_focus" / "colombia.include").read_text(encoding="utf-8")
@@ -1463,6 +1491,8 @@ def test_yugoslavia_graph_alias() -> None:
         mod / "docs" / "gdd" / "National Focuses" / "yugoslavia.md")
     (mod / "common" / "national_focus" / "germany.include").rename(
         mod / "common" / "national_focus" / "yugoslavia.include")
+    (mod / "common" / "national_focus" / "germany.txt").rename(
+        mod / "common" / "national_focus" / "yugoslavia.txt")
     r = run(mod)
     assert r.returncode == 0, r.stdout + r.stderr
     inc = (mod / "common" / "national_focus" / "yugoslavia.include").read_text(encoding="utf-8")
@@ -1482,6 +1512,8 @@ def test_saudi_arabia_graph_alias() -> None:
         mod / "docs" / "gdd" / "National Focuses" / "saudi_arabia.md")
     (mod / "common" / "national_focus" / "germany.include").rename(
         mod / "common" / "national_focus" / "saudi_arabia.include")
+    (mod / "common" / "national_focus" / "germany.txt").rename(
+        mod / "common" / "national_focus" / "saudi_arabia.txt")
     r = run(mod)
     assert r.returncode == 0, r.stdout + r.stderr
     inc = (mod / "common" / "national_focus" / "saudi_arabia.include").read_text(encoding="utf-8")
@@ -1495,6 +1527,158 @@ def test_tree_non_string_fails() -> None:
     r = run(mod)
     assert r.returncode == 1, r.stdout
     assert "tree" in r.stdout
+
+
+OR_TREE = """\
+focus_tree = {
+\tfocus = {
+\t\tid = GER_remilitarize_the_rhineland
+\t}
+\tfocus = {
+\t\tid = GER_left
+\t\tprerequisite = { focus = GER_remilitarize_the_rhineland }
+\t\tmutually_exclusive = { focus = GER_no_left }
+\t}
+\tfocus = {
+\t\tid = GER_right
+\t\tprerequisite = { focus = GER_remilitarize_the_rhineland }
+\t\tmutually_exclusive = { focus = GER_no_right }
+\t}
+\tfocus = {
+\t\tid = GER_anschluss
+\t\tlog = "a # inside a string is not a comment }"
+\t\tprerequisite = { focus = GER_left focus = GER_right }
+\t}
+\tfocus = {
+\t\tid = GER_demand_sudetenland
+\t\tprerequisite = { focus = GER_anschluss }
+\t\tmutually_exclusive = { focus = GER_other_end }
+\t}
+\tfocus = { id = GER_no_left }
+\tfocus = { id = GER_no_right }
+\tfocus = { id = GER_other_end }
+}
+"""
+
+
+def _builder():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog
+    return build_scenario_catalog
+
+
+def test_closing_sets_follow_and_or_prerequisites() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=OR_TREE)
+    b = _builder()
+    tree = b.load_tree(mod / "common" / "national_focus" / "germany.txt")
+    sets = b.closing_sets(tree, ["GER_demand_sudetenland"])
+    # One direct fork closes alone; an OR block needs both alternatives closed.
+    assert sets == [frozenset({"GER_other_end"}), frozenset({"GER_no_left", "GER_no_right"})], sets
+
+
+def test_closed_path_gates_eligibility() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=OR_TREE)
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert ("    if GER->sandbox_axis_path_closed():\n"
+            "      $sandbox_log_sc(sc_skip, axis)\n"
+            "    else:\n"
+            "      eligible[].add(1)") in gen, gen
+    triggers = (mod / "common" / "scripted_triggers" / "99_sandbox_scenario_path_gen.hsl").read_text(encoding="utf-8")
+    assert "focus = GER_other_end\n      progress > 0" in triggers, triggers
+    assert "    AND:\n      OR:\n        has_completed_focus(GER_no_left)" in triggers, triggers
+    assert run(mod, "--check").returncode == 0
+
+
+def test_open_tree_has_no_path_gate() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "path_closed" not in gen and "gen_scenario_release_grants" not in gen
+
+
+def test_stale_path_triggers_fail_check() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=OR_TREE)
+    assert run(mod).returncode == 0
+    path = mod / "common" / "scripted_triggers" / "99_sandbox_scenario_path_gen.hsl"
+    path.write_text("# edited\n", encoding="utf-8")
+    r = run(mod, "--check")
+    assert r.returncode == 1 and "stale generated path triggers" in r.stdout, r.stdout
+
+
+GRANT_SPEC = GOOD_SPEC.replace(
+    "[ladder]",
+    '[grant]\nflag = "GER_old_officers_back"\nkeep_if_started = "GER_anschluss"\n\n[ladder]')
+
+
+def test_grant_sets_and_releases_flag() -> None:
+    hsl = default_hsl() + "sandbox_scenario_tick():\n  gen_scenario_release_grants()\n"
+    mod = make_mod({"axis_expansion.toml": GRANT_SPEC}, hsl=hsl)
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "    if not has_country_flag(GER_old_officers_back):\n      set_country_flag(GER_old_officers_back)" in gen, gen
+    assert "not sandbox_axis_grant_kept():\n        clr_country_flag(GER_old_officers_back)" in gen, gen
+
+
+def test_grant_without_hand_hook_fails() -> None:
+    mod = make_mod({"axis_expansion.toml": GRANT_SPEC})
+    r = run(mod)
+    assert r.returncode == 1 and "is never called" in r.stdout, r.stdout
+
+
+def test_grant_keep_focus_outside_path_fails() -> None:
+    spec = GRANT_SPEC.replace('keep_if_started = "GER_anschluss"', 'keep_if_started = "GER_elsewhere"')
+    r = run(make_mod({"axis_expansion.toml": spec}))
+    assert r.returncode == 1 and "grant.keep_if_started" in r.stdout, r.stdout
+
+
+def test_grant_with_hold_gate_fails() -> None:
+    spec = GRANT_SPEC.replace(
+        "[ladder]",
+        '[gate]\nhold_ideology = "neutrality"\nhold_max_months = 30\nhold_reason = "no_regime_change"\n\n[ladder]')
+    r = run(make_mod({"axis_expansion.toml": spec}))
+    assert r.returncode == 1 and "cannot be combined with a hold gate" in r.stdout, r.stdout
+
+
+# The last key focus needs GER_x, which excludes an earlier key focus.
+CONTRADICTORY_TREE = """\
+focus_tree = {
+\tfocus = { id = GER_remilitarize_the_rhineland }
+\tfocus = {
+\t\tid = GER_anschluss
+\t\tprerequisite = { focus = GER_remilitarize_the_rhineland }
+\t}
+\tfocus = {
+\t\tid = GER_x
+\t\tmutually_exclusive = { focus = GER_anschluss }
+\t}
+\tfocus = { id = GER_y }
+\tfocus = {
+\t\tid = GER_demand_sudetenland
+\t\tprerequisite = { focus = GER_anschluss }
+\t\tprerequisite = { focus = GER_x }
+\t}
+}
+"""
+
+
+def test_contradictory_path_fails() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    (mod / "common" / "national_focus" / "germany.txt").write_text(CONTRADICTORY_TREE, encoding="utf-8")
+    for extra in ((), ("--check",)):
+        r = run(mod, *extra)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "contradictory path in variant a: GER_demand_sudetenland" in r.stdout, r.stdout
+
+
+def test_contradiction_avoided_by_or_alternative_passes() -> None:
+    tree = CONTRADICTORY_TREE.replace("prerequisite = { focus = GER_x }",
+                                      "prerequisite = { focus = GER_x focus = GER_y }")
+    r = run(make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=tree))
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def main() -> int:
