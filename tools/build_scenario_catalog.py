@@ -320,12 +320,13 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
 
     grant = data.get("grant", None)
     if grant is not None:
-        flag = grant.get("flag") if isinstance(grant, dict) else None
+        flags = grant.get("flags") if isinstance(grant, dict) else None
         keep = grant.get("keep_if_started") if isinstance(grant, dict) else None
-        if not isinstance(flag, str) or not STEM_RE.match(flag):
-            errors.append(f"{name}: grant.flag must be a country flag name")
-        if keep not in key_focuses:
-            errors.append(f"{name}: grant.keep_if_started must be a focus of a path")
+        if (not isinstance(flags, list) or not flags
+                or any(not isinstance(f, str) or not STEM_RE.match(f) for f in flags)):
+            errors.append(f"{name}: grant.flags must be a list of country flag names")
+        if not isinstance(keep, str):
+            errors.append(f"{name}: grant.keep_if_started must be a focus of the aggressor")
         gate = data.get("gate")
         if isinstance(gate, dict) and "hold_ideology" in gate:
             # the hold derail parks the arc from the tick, past the release call
@@ -350,6 +351,16 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
             for fid in key_after:
                 if fid not in graph_ids:
                     errors.append(f"{name}: after focus {fid!r} not in {graph_path.name}")
+            keep = grant.get("keep_if_started") if isinstance(grant, dict) else None
+            if isinstance(keep, str) and keep not in graph_ids:
+                errors.append(f"{name}: grant.keep_if_started focus {keep!r} not in {graph_path.name}")
+
+    skip_if = data.get("skip_if", None)
+    if skip_if is not None:
+        if not isinstance(skip_if, str) or not FUNC_NAME_RE.match(skip_if):
+            errors.append(f"{name}: skip_if must be a scripted trigger name")
+        if not isinstance(data.get("key"), str):
+            errors.append(f"{name}: skip_if requires the spec to have a key")
 
     return errors
 
@@ -508,7 +519,7 @@ def boost_set(keys: list[str], prereq: dict[str, set[str]], excl: set[tuple[str,
     return need
 
 
-Tree = dict[str, tuple[list[list[str]], list[str]]]
+Tree = dict[str, tuple[list[list[str]], list[str], list[str]]]
 
 TREE_OPEN_RE = re.compile(r"(?<![A-Za-z_])(?:shared_focus|joint_focus|focus)\s*=\s*\{")
 TREE_ID_RE = re.compile(r"^\s*id\s*=\s*([^\s{}]+)", re.M)
@@ -517,6 +528,9 @@ TREE_MUTEX_RE = re.compile(r"(?<![A-Za-z_])mutually_exclusive\s*=\s*\{([^}]*)\}"
 TREE_REF_RE = re.compile(r"(?<![A-Za-z_])focus\s*=\s*([^\s{}]+)")
 # Strings first, so a `#` inside a quoted log line is not read as a comment.
 TREE_NOISE_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|#[^\n]*')
+TREE_TOKEN_RE = re.compile(r'""|[{}]|[<>=]=?|[^\s{}<>=]+')
+# Blocks that only group their children, so a condition inside them still holds.
+TREE_WRAPPERS = frozenset({"AND", "CUSTOM_TRIGGER_TOOLTIP", "HIDDEN_TRIGGER"})
 
 
 def tree_path_for(mod_dir: Path, aggressor: str, stem: str | None = None) -> Path:
@@ -524,13 +538,61 @@ def tree_path_for(mod_dir: Path, aggressor: str, stem: str | None = None) -> Pat
     return mod_dir / "common" / "national_focus" / f"{stem}.txt"
 
 
+def _parse_items(tokens: list[str], i: int = 0) -> tuple[list[tuple], int]:
+    """Clausewitz tokens up to the closing brace, as (key, value) pairs; a
+    value is a nested list, a word, or None."""
+    items: list[tuple] = []
+    while i < len(tokens) and tokens[i] != "}":
+        key, value = tokens[i], None
+        i += 1
+        if key == "{":
+            key, i = "", i - 1
+        elif i < len(tokens) and tokens[i][0] in "<>=":
+            i += 1
+        else:
+            items.append((key, None))
+            continue
+        if i < len(tokens) and tokens[i] == "{":
+            value, i = _parse_items(tokens, i + 1)
+        elif i < len(tokens):
+            value = tokens[i]
+        i += 1
+        items.append((key, value))
+    return items, i
+
+
+def _excluded_focuses(items: list[tuple], negated: bool = False) -> list[str]:
+    """Focuses an `available` block certainly rules out once they are completed:
+    `has_completed_focus` under NOT, or under NOT = { OR = ... }. Every child of
+    a NOT is ruled out on its own; anything under OR, `if` or another scope is
+    conditional and is left alone."""
+    found: list[str] = []
+    for key, value in items:
+        upper = key.upper()
+        if negated and key == "has_completed_focus" and isinstance(value, str):
+            found.append(value)
+        if not isinstance(value, list):
+            continue
+        if not negated:
+            if upper == "NOT":
+                found += _excluded_focuses(value, True)
+            elif upper in TREE_WRAPPERS:
+                found += _excluded_focuses(value)
+        elif upper == "OR":
+            found += _excluded_focuses(value, True)
+        elif upper in TREE_WRAPPERS and len([k for k, _v in value if k != "tooltip"]) == 1:
+            found += _excluded_focuses(value, True)
+    return found
+
+
 def load_tree(tree_path: Path) -> Tree:
-    """Focus -> (prerequisite blocks, mutually exclusive focuses).
+    """Focus -> (prerequisite blocks, mutually exclusive focuses, focuses its
+    `available` rules out).
 
     Read from the compiled tree, not the Mermaid graph: the graph merges every
     `prerequisite` block into one edge set, and the closed path test needs the
     difference between AND (separate blocks) and OR (one block). Mutual
-    exclusion is made symmetric.
+    exclusion is made symmetric; an `available` exclusion stays one-way.
     """
     text = tree_path.read_text(encoding="utf-8-sig", errors="replace")
     text = TREE_NOISE_RE.sub(lambda m: '""' if m.group(0).startswith('"') else "", text)
@@ -551,8 +613,12 @@ def load_tree(tree_path: Path) -> Tree:
             continue
         groups = [TREE_REF_RE.findall(g) for g in TREE_PREREQ_RE.findall(block)]
         mutex = [f for g in TREE_MUTEX_RE.findall(block) for f in TREE_REF_RE.findall(g)]
-        tree[ident.group(1)] = ([g for g in groups if g], mutex)
-    for focus, (_groups, mutex) in list(tree.items()):
+        items, _end = _parse_items(TREE_TOKEN_RE.findall(block))
+        ruled_out = [f for key, value in items if key == "available" and isinstance(value, list)
+                     for f in _excluded_focuses(value)]
+        excluded = [f for f in dict.fromkeys(ruled_out) if f not in mutex]
+        tree[ident.group(1)] = ([g for g in groups if g], mutex, excluded)
+    for focus, (_groups, mutex, _excluded) in list(tree.items()):
         for other in mutex:
             if other in tree and focus not in tree[other][1]:
                 tree[other][1].append(focus)
@@ -567,8 +633,13 @@ def _minimal(sets: set[frozenset[str]]) -> list[frozenset[str]]:
     return out
 
 
-def focus_closers(tree: Tree) -> dict[str, list[frozenset[str]]]:
+def focus_closers(tree: Tree, exclusions: bool = False) -> dict[str, list[frozenset[str]]]:
     """Per focus, every minimal set of taken focuses that closes it.
+
+    With `exclusions`, a focus is also closed by the focuses its `available`
+    rules out. Such a member is written `X!F`: X is taken and F, the focus
+    carrying the condition, is not completed yet. It is one-way, so the
+    contradiction check asks without it.
 
     A focus is closed by a taken focus it is mutually exclusive with, or when
     all alternatives of one of its prerequisite blocks are closed. An OR block
@@ -577,12 +648,14 @@ def focus_closers(tree: Tree) -> dict[str, list[frozenset[str]]]:
     closes.
     """
     closers: dict[str, list[frozenset[str]]] = {
-        f: _minimal({frozenset([m]) for m in mutex}) for f, (_g, mutex) in tree.items()
+        f: _minimal({frozenset([m]) for m in mutex}
+                    | ({frozenset([f"{x}!{f}"]) for x in excluded} if exclusions else set()))
+        for f, (_g, mutex, excluded) in tree.items()
     }
     changed = True
     while changed:
         changed = False
-        for focus, (groups, _mutex) in tree.items():
+        for focus, (groups, _mutex, _excluded) in tree.items():
             found = set(closers[focus])
             for group in groups:
                 combined = [frozenset()]
@@ -600,7 +673,7 @@ def focus_closers(tree: Tree) -> dict[str, list[frozenset[str]]]:
 
 def closing_sets(tree: Tree, keys: list[str]) -> list[frozenset[str]]:
     """Every minimal set of taken focuses that closes one of the key focuses."""
-    closers = focus_closers(tree)
+    closers = focus_closers(tree, exclusions=True)
     return _minimal({c for key in keys for c in closers.get(key, [])})
 
 
@@ -674,18 +747,18 @@ def _taken(focus: str, pad: str) -> list[str]:
     ]
 
 
-def grant_of(data: dict) -> tuple[str, str] | None:
-    """(country flag, focus that keeps it) from the spec's `[grant]` table.
+def grant_of(data: dict) -> tuple[list[str], str] | None:
+    """(country flags, focus that keeps them) from the spec's `[grant]` table.
 
-    The director sets the flag on the aggressor when it picks the arc, for a
+    The director sets the flags on the aggressor when it picks the arc, for a
     path focus whose `available` needs a flag the arc cannot earn by itself.
-    A derail takes the flag back unless the keeping focus is completed or in
+    A derail takes them back unless the keeping focus is completed or in
     progress.
     """
     grant = data.get("grant")
     if not isinstance(grant, dict) or not isinstance(data.get("number"), int):
         return None
-    return grant["flag"], grant["keep_if_started"]
+    return list(grant["flags"]), grant["keep_if_started"]
 
 
 def granted_marker(flag: str) -> str:
@@ -705,15 +778,27 @@ def render_grant_release(specs: list[tuple[str, dict]]) -> list[str]:
         grant = grant_of(data)
         if grant is None:
             continue
-        flag, agg = grant[0], data["aggressor"]
+        flags, agg = grant[0], data["aggressor"]
         arms += [
             f"  if global.sandbox_scenario == {data['number']} and country_exists({agg}):",
             f"    {agg}:",
-            f"      if has_country_flag({granted_marker(flag)}) and not {grant_kept_name(data['key'])}():",
-            f"        clr_country_flag({flag})",
-            f"        clr_country_flag({granted_marker(flag)})",
         ]
+        for flag in flags:
+            arms += [
+                f"      if has_country_flag({granted_marker(flag)}) and not {grant_kept_name(data['key'])}():",
+                f"        clr_country_flag({flag})",
+                f"        clr_country_flag({granted_marker(flag)})",
+            ]
     return [f"{RELEASE_FUNC}():"] + arms if arms else []
+
+
+def _closed_by(member: str, pad: str) -> list[str]:
+    """Trigger lines of one member of a closing set, as one condition."""
+    taken, _, unless = member.partition("!")
+    if not unless:
+        return [f"{pad}OR:", *_taken(taken, pad + "  ")]
+    return [f"{pad}AND:", f"{pad}  OR:", *_taken(taken, pad + "    "),
+            f"{pad}  not has_completed_focus({unless})"]
 
 
 def render_path_triggers(specs: list[tuple[str, dict]], trees: dict[str, Tree]) -> str:
@@ -739,12 +824,13 @@ def render_path_triggers(specs: list[tuple[str, dict]], trees: dict[str, Tree]) 
             out.append("  OR:")
             for closing in sets:
                 if len(closing) == 1:
-                    out.extend(_taken(next(iter(closing)), "    "))
+                    member = next(iter(closing))
+                    # a plain fork joins the outer OR without a wrapper
+                    out.extend(_closed_by(member, "    ") if "!" in member else _taken(member, "    "))
                     continue
                 out.append("    AND:")
-                for focus in sorted(closing):
-                    out.append("      OR:")
-                    out.extend(_taken(focus, "        "))
+                for member in sorted(closing):
+                    out.extend(_closed_by(member, "      "))
             out.append("")
     return "\n".join(out).rstrip() + "\n"
 
@@ -1482,14 +1568,16 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
                 targets: dict[str, list[str]] | None = None,
                 has_dlc: list[str] | None = None,
                 has_dlc_any: list[str] | None = None,
-                path_gate: bool = False) -> list[str]:
+                path_gate: bool = False,
+                skip_if: str | None = None) -> list[str]:
     """Pin branch, eligibility entry and pick log for one arc. Three small
     functions because the hand dispatcher hosts them at three positions.
 
     With `path_gate` set, an arc that passes the three parts below is still
     skipped when its path is closed (CONTEXT.md, "Closed path"), and the skip
-    is logged as `sc_skip`. The test sits inside the outer `if` because the
-    trigger runs in the aggressor's scope, which must exist.
+    is logged as `sc_skip`. `skip_if` names a hand-written scripted trigger of
+    the spec that skips the arc the same way. Both tests sit inside the outer
+    `if` because they run in the aggressor's scope, which must exist.
 
     Eligibility has three parts:
 
@@ -1535,9 +1623,12 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
             gate += " and (" + " or ".join(f'has_dlc("{d}")' for d in has_dlc_any) + ")"
 
     add = [f"    eligible[].add({number})"]
-    if path_gate:
+    skips = [path_gate_name(key)] if path_gate else []
+    if skip_if:
+        skips.append(skip_if)
+    if skips:
         add = [
-            f"    if {aggressor}->{path_gate_name(key)}():",
+            f"    if {' or '.join(f'{aggressor}->{t}()' for t in skips)}:",
             f"      $sandbox_log_sc(sc_skip, {key})",
             "    else:",
             f"      eligible[].add({number})",
@@ -1636,8 +1727,7 @@ def render_gen_hsl(specs: list[tuple[str, dict]], trees: dict[str, Tree] | None 
         out.append(f"  global.&sandbox_scenario_civil_war_max_months = {civil_war_max_months(data)}")
         out.append(f"  {agg}:")
         grant = grant_of(data)
-        if grant is not None:
-            flag = grant[0]
+        for flag in grant[0] if grant is not None else []:
             out.append(f"    if not has_country_flag({flag}):")
             out.append(f"      set_country_flag({flag})")
             out.append(f"      set_country_flag({granted_marker(flag)})")
@@ -1668,7 +1758,8 @@ def render_gen_hsl(specs: list[tuple[str, dict]], trees: dict[str, Tree] | None 
         if isinstance(key, str):
             out.extend(render_pick(names, number, agg, key, data.get("targets"),
                                    data.get("has_dlc"), data.get("has_dlc_any"),
-                                   bool(trees and arc_closing_sets(data, trees[agg]))))
+                                   bool(trees and arc_closing_sets(data, trees[agg])),
+                                   data.get("skip_if")))
             out.append("")
             if isinstance(data.get("joiners"), dict) and data["joiners"].get("invite_event"):
                 out.extend(render_joiners(data))
@@ -1857,6 +1948,18 @@ def load_trees(mod_dir: Path, specs: list[tuple[str, dict]],
     return trees, errors
 
 
+def skip_trigger_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
+    """A spec's `skip_if` must name a scripted trigger of the mod: the compiler
+    would not notice a missing one."""
+    wanted = [(name, data["skip_if"]) for name, data in specs if isinstance(data.get("skip_if"), str)]
+    if not wanted:
+        return []
+    text = "\n".join(p.read_text(encoding="utf-8", errors="replace")
+                     for p in sorted((mod_dir / "common" / "scripted_triggers").glob("*.hsl")))
+    return [f"{name}: skip_if trigger {trigger!r} is not defined in common/scripted_triggers"
+            for name, trigger in wanted if not re.search(rf"^{re.escape(trigger)}:", text, re.M)]
+
+
 def release_hook_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
     """A granted flag is only taken back if the hand catalog calls the hook."""
     if not render_grant_release(specs):
@@ -1904,7 +2007,8 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     suppressed = expected_suppress(specs)
     if errors:
         return count, errors
-    cov_errs = coverage(mod_dir, specs) + release_hook_errors(mod_dir, specs)
+    cov_errs = (coverage(mod_dir, specs) + release_hook_errors(mod_dir, specs)
+                + skip_trigger_errors(mod_dir, specs))
     errors.extend(cov_errs)
     if errors:
         return count, errors
@@ -1999,6 +2103,7 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     suppressed = expected_suppress(specs)
     errors.extend(coverage(mod_dir, specs))
     errors.extend(release_hook_errors(mod_dir, specs))
+    errors.extend(skip_trigger_errors(mod_dir, specs))
     for agg in sorted(set(expected) | set(suppressed) | spec_aggressors(specs)):
         inc = include_path_for(mod_dir, agg, stems.get(agg))
         if not inc.is_file():

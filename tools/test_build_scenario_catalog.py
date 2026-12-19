@@ -1609,7 +1609,7 @@ def test_stale_path_triggers_fail_check() -> None:
 
 GRANT_SPEC = GOOD_SPEC.replace(
     "[ladder]",
-    '[grant]\nflag = "GER_old_officers_back"\nkeep_if_started = "GER_anschluss"\n\n[ladder]')
+    '[grant]\nflags = ["GER_old_officers_back"]\nkeep_if_started = "GER_anschluss"\n\n[ladder]')
 
 
 def test_grant_sets_and_releases_flag() -> None:
@@ -1628,7 +1628,7 @@ def test_grant_without_hand_hook_fails() -> None:
     assert r.returncode == 1 and "is never called" in r.stdout, r.stdout
 
 
-def test_grant_keep_focus_outside_path_fails() -> None:
+def test_grant_keep_focus_outside_tree_fails() -> None:
     spec = GRANT_SPEC.replace('keep_if_started = "GER_anschluss"', 'keep_if_started = "GER_elsewhere"')
     r = run(make_mod({"axis_expansion.toml": spec}))
     assert r.returncode == 1 and "grant.keep_if_started" in r.stdout, r.stdout
@@ -1679,6 +1679,106 @@ def test_contradiction_avoided_by_or_alternative_passes() -> None:
                                       "prerequisite = { focus = GER_x focus = GER_y }")
     r = run(make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=tree))
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_grant_of_two_flags_releases_both() -> None:
+    spec = GRANT_SPEC.replace('["GER_old_officers_back"]', '["GER_old_officers_back", "GER_crisis_over"]')
+    hsl = default_hsl() + "sandbox_scenario_tick():\n  gen_scenario_release_grants()\n"
+    mod = make_mod({"axis_expansion.toml": spec}, hsl=hsl)
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    for flag in ("GER_old_officers_back", "GER_crisis_over"):
+        assert f"      set_country_flag({flag})" in gen, gen
+        assert f"        clr_country_flag({flag})" in gen, gen
+
+
+def test_grant_without_flags_fails() -> None:
+    spec = GRANT_SPEC.replace('["GER_old_officers_back"]', "[]")
+    r = run(make_mod({"axis_expansion.toml": spec}))
+    assert r.returncode == 1 and "grant.flags" in r.stdout, r.stdout
+
+
+def available_tree(available: str) -> str:
+    """The plain fixture tree with an `available` block on the last key focus."""
+    tree = tree_from_graph(GRAPH)
+    head = "\t\tid = GER_demand_sudetenland\n"
+    assert head in tree
+    return tree.replace(head, f"{head}\t\tavailable = {{ {available} }}\n")
+
+
+def path_triggers(mod: Path) -> str:
+    path = mod / "common" / "scripted_triggers" / "99_sandbox_scenario_path_gen.hsl"
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def test_available_exclusion_closes_path() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=available_tree(
+        "NOT = { has_completed_focus = GER_review } custom_trigger_tooltip = { tooltip = x "
+        "NOT = { OR = { has_completed_focus = GER_retreat has_war = yes } } }"))
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    triggers = path_triggers(mod)
+    for focus in ("GER_review", "GER_retreat"):
+        assert f"        has_completed_focus({focus})" in triggers, triggers
+    # A focus already completed closes nothing.
+    assert "      not has_completed_focus(GER_demand_sudetenland)" in triggers, triggers
+
+
+def test_conditional_exclusion_closes_nothing() -> None:
+    for available in (
+            "OR = { NOT = { has_completed_focus = GER_review } has_war = yes }",
+            "if = { limit = { has_war = yes } NOT = { has_completed_focus = GER_review } }",
+            "NOT = { AND = { has_completed_focus = GER_review has_war = yes } }",
+            "CZE = { NOT = { has_completed_focus = CZE_review } }",
+            "has_completed_focus = GER_anschluss"):
+        mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=available_tree(available))
+        r = run(mod)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "path_closed" not in path_triggers(mod), (available, path_triggers(mod))
+
+
+def test_exclusion_of_an_earlier_key_focus_is_no_contradiction() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC},
+                   tree=available_tree("NOT = { has_completed_focus = GER_anschluss }"))
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+SKIP_SPEC = GOOD_SPEC.replace("[ladder]", 'skip_if = "sandbox_axis_lost"\n\n[ladder]')
+
+
+def add_trigger(mod: Path, name: str) -> None:
+    folder = mod / "common" / "scripted_triggers"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "99_hand.hsl").write_text(f"{name}:\n  has_war(yes)\n", encoding="utf-8")
+
+
+def test_skip_if_gates_eligibility() -> None:
+    mod = make_mod({"axis_expansion.toml": SKIP_SPEC})
+    add_trigger(mod, "sandbox_axis_lost")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert ("    if GER->sandbox_axis_lost():\n"
+            "      $sandbox_log_sc(sc_skip, axis)\n"
+            "    else:\n"
+            "      eligible[].add(1)") in gen, gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_skip_if_joins_the_closed_path_test() -> None:
+    mod = make_mod({"axis_expansion.toml": SKIP_SPEC}, tree=OR_TREE)
+    add_trigger(mod, "sandbox_axis_lost")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "    if GER->sandbox_axis_path_closed() or GER->sandbox_axis_lost():\n" in gen, gen
+
+
+def test_skip_if_without_the_trigger_fails() -> None:
+    r = run(make_mod({"axis_expansion.toml": SKIP_SPEC}))
+    assert r.returncode == 1 and "is not defined" in r.stdout, r.stdout
 
 
 def main() -> int:
