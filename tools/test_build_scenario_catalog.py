@@ -507,21 +507,24 @@ gen_axis_expansion_pin():
 
 gen_axis_expansion_eligible():
   if country_exists(GER) and GER->is_ai(yes) and not GER->has_war_with(CZE) and not GER->has_war_with(POL) and not GER->has_war_with(FRA) and not GER->has_war_with(ENG):
-    sandbox_variant_dead = 0
-    sandbox_dead_targets = 0
-    $sandbox_count_dead_target(GER, CZE)
-    $sandbox_count_dead_target(GER, POL)
-    if sandbox_dead_targets == 2:
-      sandbox_variant_dead = 1
-    sandbox_dead_targets = 0
-    $sandbox_count_dead_target(GER, FRA)
-    $sandbox_count_dead_target(GER, ENG)
-    if sandbox_dead_targets == 2:
-      sandbox_variant_dead = 1
-    if sandbox_variant_dead == 1:
-      $sandbox_log_sc(sc_skip_targets, axis)
+    if GER->has_capitulated():
+      $sandbox_log_sc(sc_skip_capitulated, axis)
     else:
-      eligible[].add(1)
+      sandbox_variant_dead = 0
+      sandbox_dead_targets = 0
+      $sandbox_count_dead_target(GER, CZE)
+      $sandbox_count_dead_target(GER, POL)
+      if sandbox_dead_targets == 2:
+        sandbox_variant_dead = 1
+      sandbox_dead_targets = 0
+      $sandbox_count_dead_target(GER, FRA)
+      $sandbox_count_dead_target(GER, ENG)
+      if sandbox_dead_targets == 2:
+        sandbox_variant_dead = 1
+      if sandbox_variant_dead == 1:
+        $sandbox_log_sc(sc_skip_targets, axis)
+      else:
+        eligible[].add(1)
 
 gen_axis_expansion_pick_log():
   if global.sandbox_scenario == 1:
@@ -1614,10 +1617,10 @@ def test_closed_path_gates_eligibility() -> None:
     r = run(mod)
     assert r.returncode == 0, r.stdout + r.stderr
     gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
-    assert ("    if GER->sandbox_axis_path_closed():\n"
-            "      $sandbox_log_sc(sc_skip, axis)\n"
-            "    else:\n"
-            "      sandbox_variant_dead = 0\n") in gen, gen
+    assert ("      if GER->sandbox_axis_path_closed():\n"
+            "        $sandbox_log_sc(sc_skip, axis)\n"
+            "      else:\n"
+            "        sandbox_variant_dead = 0\n") in gen, gen
     triggers = (mod / "common" / "scripted_triggers" / "99_sandbox_scenario_path_gen.hsl").read_text(encoding="utf-8")
     assert "focus = GER_other_end\n      progress > 0" in triggers, triggers
     assert "    AND:\n      OR:\n        has_completed_focus(GER_no_left)" in triggers, triggers
@@ -1793,10 +1796,10 @@ def test_skip_if_gates_eligibility() -> None:
     r = run(mod)
     assert r.returncode == 0, r.stdout + r.stderr
     gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
-    assert ("    if GER->sandbox_axis_lost():\n"
-            "      $sandbox_log_sc(sc_skip, axis)\n"
-            "    else:\n"
-            "      sandbox_variant_dead = 0\n") in gen, gen
+    assert ("      if GER->sandbox_axis_lost():\n"
+            "        $sandbox_log_sc(sc_skip, axis)\n"
+            "      else:\n"
+            "        sandbox_variant_dead = 0\n") in gen, gen
     assert run(mod, "--check").returncode == 0
 
 
@@ -1806,7 +1809,7 @@ def test_skip_if_joins_the_closed_path_test() -> None:
     r = run(mod)
     assert r.returncode == 0, r.stdout + r.stderr
     gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
-    assert "    if GER->sandbox_axis_path_closed() or GER->sandbox_axis_lost():\n" in gen, gen
+    assert "      if GER->sandbox_axis_path_closed() or GER->sandbox_axis_lost():\n" in gen, gen
 
 
 def test_skip_if_without_the_trigger_fails() -> None:
@@ -1832,7 +1835,7 @@ def dead_states() -> set[str]:
 
 
 def draw(world: dict[str, str], spec: str = GOOD_SPEC) -> tuple[bool, list[str]]:
-    """(arc entered the pool, skip events logged) for targets in `world` states."""
+    """(arc entered the pool, skip events logged) for countries in `world` states."""
     mod = make_mod({"axis_expansion.toml": spec})
     r = run(mod)
     assert r.returncode == 0, r.stdout + r.stderr
@@ -1849,6 +1852,9 @@ def draw(world: dict[str, str], spec: str = GOOD_SPEC) -> tuple[bool, list[str]]
         skip_below = None
         if m := re.match(r"if (\w+) == (\d+):$", stmt):
             taken[pad] = counts[m[1]] == int(m[2])
+            skip_below = None if taken[pad] else pad
+        elif stmt == "if GER->has_capitulated():":
+            taken[pad] = world.get("GER") == "capitulated"
             skip_below = None if taken[pad] else pad
         elif stmt == "else:":
             skip_below = pad if taken[pad] else None
@@ -1895,8 +1901,37 @@ def test_closed_path_logs_no_dead_target_skip() -> None:
     gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
     body = gen.split("gen_axis_expansion_eligible():\n")[1].split("\n\n")[0].splitlines()
     # The dead-target test lives wholly under the `else:` of the other skip.
+    inner = body[body.index("    else:") + 1:]
+    assert [l for l in inner if not l.startswith("        ")] == [
+        "      if GER->sandbox_axis_lost():", "      else:"], body
+
+
+def test_capitulated_aggressor_keeps_the_arc_out() -> None:
+    assert draw({"GER": "capitulated"}) == (False, ["sc_skip_capitulated"])
+    # Only the first reason is logged when the targets are dead too.
+    world = {"GER": "capitulated", "CZE": "gone", "POL": "gone"}
+    assert draw(world) == (False, ["sc_skip_capitulated"])
+
+
+def test_capitulated_aggressor_logs_no_closed_path_skip() -> None:
+    mod = make_mod({"axis_expansion.toml": SKIP_SPEC})
+    add_trigger(mod, "sandbox_axis_lost")
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    body = gen.split("gen_axis_expansion_eligible():\n")[1].split("\n\n")[0].splitlines()
     assert [l for l in body if l.startswith("    ") and not l.startswith("      ")] == [
-        "    if GER->sandbox_axis_lost():", "    else:"], body
+        "    if GER->has_capitulated():", "    else:"], body
+
+
+def test_derail_and_gate_share_the_capitulated_test() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    derail = re.search(r"^  elif (.*):\n.*\n    \$sandbox_log_sc\(sc_derail, ger_capitulated\)$", gen, re.M)
+    gate = re.search(r"^    if (.*):\n      \$sandbox_log_sc\(sc_skip_capitulated, axis\)$", gen, re.M)
+    assert derail and gate and derail[1] == gate[1], gen
+    # One spelling in the builder, so neither side can change alone.
+    assert TOOL.read_text(encoding="utf-8").count("has_capitulated()") == 1
 
 
 def main() -> int:

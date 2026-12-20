@@ -1516,6 +1516,13 @@ def render_telemetry(number: int, aggressor: str, targets: dict[str, list[str]])
     return out
 
 
+def _capitulated(aggressor: str) -> str:
+    """The capitulated-aggressor test of both the derail and the pool gate, so
+    a drawn arc cannot derail on a test the draw did not make.
+    """
+    return f"{aggressor}->has_capitulated()"
+
+
 def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], gate: dict | None = None) -> list[str]:
     """Gone and capitulated derail arms for one arc, then the per-variant
     target arms. A hold gate (gate.hold_ideology) prepends the regime-hold
@@ -1532,7 +1539,7 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
         "    global.&sandbox_scenario_phase = 3",
         f"    $sandbox_log_sc(sc_derail, {gone})",
         f"    $sandbox_log_sc(sc_end, {gone})",
-        f"  elif {agg}->has_capitulated():",
+        f"  elif {_capitulated(agg)}:",
         "    global.&sandbox_scenario_phase = 3",
         f"    $sandbox_log_sc(sc_derail, {capitulated})",
         f"    $sandbox_log_sc(sc_end, {capitulated})",
@@ -1604,6 +1611,9 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
     when the target derail of any variant would fire at once. An arc already
     out for another reason logs no such line.
 
+    A capitulated aggressor is skipped before both, and logged as
+    `sc_skip_capitulated`: the derail would fire on the next tick.
+
     Eligibility has three parts:
 
     * the aggressor exists and is run by the AI - the director's levers all act
@@ -1660,6 +1670,12 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
             "else:",
             *(f"  {line}" for line in add),
         ]
+    add = [
+        f"if {_capitulated(aggressor)}:",
+        f"  $sandbox_log_sc(sc_skip_capitulated, {key})",
+        "else:",
+        *(f"  {line}" for line in add),
+    ]
 
     return [
         f"{names['pin']}():",
