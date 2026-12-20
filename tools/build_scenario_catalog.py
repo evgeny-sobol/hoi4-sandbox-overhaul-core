@@ -1564,6 +1564,27 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
     return out
 
 
+def _unless_targets_dead(aggressor: str, key: str, targets: dict[str, list[str]], add: str) -> list[str]:
+    """Wrap the pool entry in the dead-target test, one count per variant.
+
+    Every variant is tested because the variant is rolled after the arc is
+    drawn. What counts as dead lives in sandbox_count_dead_target() (core
+    common/macros.hml), which the derail arms use too.
+    """
+    out = ["sandbox_variant_dead = 0"]
+    for variant in sorted(targets):
+        out.append("sandbox_dead_targets = 0")
+        out += [f"$sandbox_count_dead_target({aggressor}, {t})" for t in targets[variant]]
+        out += [f"if sandbox_dead_targets == {len(targets[variant])}:",
+                "  sandbox_variant_dead = 1"]
+    return out + [
+        "if sandbox_variant_dead == 1:",
+        f"  $sandbox_log_sc(sc_skip_targets, {key})",
+        "else:",
+        f"  {add}",
+    ]
+
+
 def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
                 targets: dict[str, list[str]] | None = None,
                 has_dlc: list[str] | None = None,
@@ -1578,6 +1599,10 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
     is logged as `sc_skip`. `skip_if` names a hand-written scripted trigger of
     the spec that skips the arc the same way. Both tests sit inside the outer
     `if` because they run in the aggressor's scope, which must exist.
+
+    An arc still in after that is skipped, and logged as `sc_skip_targets`,
+    when the target derail of any variant would fire at once. An arc already
+    out for another reason logs no such line.
 
     Eligibility has three parts:
 
@@ -1622,16 +1647,18 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
         else:
             gate += " and (" + " or ".join(f'has_dlc("{d}")' for d in has_dlc_any) + ")"
 
-    add = [f"    eligible[].add({number})"]
+    add = [f"eligible[].add({number})"]
+    if targets:
+        add = _unless_targets_dead(aggressor, key, targets, add[0])
     skips = [path_gate_name(key)] if path_gate else []
     if skip_if:
         skips.append(skip_if)
     if skips:
         add = [
-            f"    if {' or '.join(f'{aggressor}->{t}()' for t in skips)}:",
-            f"      $sandbox_log_sc(sc_skip, {key})",
-            "    else:",
-            f"      eligible[].add({number})",
+            f"if {' or '.join(f'{aggressor}->{t}()' for t in skips)}:",
+            f"  $sandbox_log_sc(sc_skip, {key})",
+            "else:",
+            *(f"  {line}" for line in add),
         ]
 
     return [
@@ -1642,7 +1669,7 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
         "",
         f"{names['eligible']}():",
         f"  if {gate}:",
-        *add,
+        *(f"    {line}" for line in add),
         "",
         f"{names['pick_log']}():",
         f"  if global.sandbox_scenario == {number}:",

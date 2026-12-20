@@ -507,7 +507,21 @@ gen_axis_expansion_pin():
 
 gen_axis_expansion_eligible():
   if country_exists(GER) and GER->is_ai(yes) and not GER->has_war_with(CZE) and not GER->has_war_with(POL) and not GER->has_war_with(FRA) and not GER->has_war_with(ENG):
-    eligible[].add(1)
+    sandbox_variant_dead = 0
+    sandbox_dead_targets = 0
+    $sandbox_count_dead_target(GER, CZE)
+    $sandbox_count_dead_target(GER, POL)
+    if sandbox_dead_targets == 2:
+      sandbox_variant_dead = 1
+    sandbox_dead_targets = 0
+    $sandbox_count_dead_target(GER, FRA)
+    $sandbox_count_dead_target(GER, ENG)
+    if sandbox_dead_targets == 2:
+      sandbox_variant_dead = 1
+    if sandbox_variant_dead == 1:
+      $sandbox_log_sc(sc_skip_targets, axis)
+    else:
+      eligible[].add(1)
 
 gen_axis_expansion_pick_log():
   if global.sandbox_scenario == 1:
@@ -1603,7 +1617,7 @@ def test_closed_path_gates_eligibility() -> None:
     assert ("    if GER->sandbox_axis_path_closed():\n"
             "      $sandbox_log_sc(sc_skip, axis)\n"
             "    else:\n"
-            "      eligible[].add(1)") in gen, gen
+            "      sandbox_variant_dead = 0\n") in gen, gen
     triggers = (mod / "common" / "scripted_triggers" / "99_sandbox_scenario_path_gen.hsl").read_text(encoding="utf-8")
     assert "focus = GER_other_end\n      progress > 0" in triggers, triggers
     assert "    AND:\n      OR:\n        has_completed_focus(GER_no_left)" in triggers, triggers
@@ -1782,7 +1796,7 @@ def test_skip_if_gates_eligibility() -> None:
     assert ("    if GER->sandbox_axis_lost():\n"
             "      $sandbox_log_sc(sc_skip, axis)\n"
             "    else:\n"
-            "      eligible[].add(1)") in gen, gen
+            "      sandbox_variant_dead = 0\n") in gen, gen
     assert run(mod, "--check").returncode == 0
 
 
@@ -1798,6 +1812,91 @@ def test_skip_if_joins_the_closed_path_test() -> None:
 def test_skip_if_without_the_trigger_fails() -> None:
     r = run(make_mod({"axis_expansion.toml": SKIP_SPEC}))
     assert r.returncode == 1 and "is not defined" in r.stdout, r.stdout
+
+
+# The pool gate's dead-target block, run against a fake world. What "dead" means
+# is read from the macro the gate and the derail arms share.
+MACROS = TOOL.parents[1] / "common" / "macros.hml"
+DEAD_TERMS = {
+    "not country_exists(_t_)": "gone",
+    "_t_->is_subject_of(_agg_)": "subject",
+    "_t_->is_in_faction_with(_agg_)": "faction",
+}
+
+
+def dead_states() -> set[str]:
+    m = re.search(r"^macro sandbox_count_dead_target\(_agg_, _t_\):\n  if (.*):\n    sandbox_dead_targets \+= 1$",
+                  MACROS.read_text(encoding="utf-8"), re.M)
+    assert m, "sandbox_count_dead_target() not found"
+    return {DEAD_TERMS[term] for term in m.group(1).split(" or ")}
+
+
+def draw(world: dict[str, str], spec: str = GOOD_SPEC) -> tuple[bool, list[str]]:
+    """(arc entered the pool, skip events logged) for targets in `world` states."""
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8").splitlines()
+    start = lines.index("gen_axis_expansion_eligible():") + 2  # past the gate line
+    body = lines[start:lines.index("", start)]
+    dead, counts, logged, pool = dead_states(), {}, [], []
+    taken: dict[int, bool] = {}
+    skip_below = None
+    for line in body:
+        pad, stmt = len(line) - len(line.lstrip()), line.strip()
+        if skip_below is not None and pad > skip_below:
+            continue
+        skip_below = None
+        if m := re.match(r"if (\w+) == (\d+):$", stmt):
+            taken[pad] = counts[m[1]] == int(m[2])
+            skip_below = None if taken[pad] else pad
+        elif stmt == "else:":
+            skip_below = pad if taken[pad] else None
+        elif m := re.match(r"(\w+) = (\d+)$", stmt):
+            counts[m[1]] = int(m[2])
+        elif m := re.match(r"\$sandbox_count_dead_target\(GER, (\w+)\)$", stmt):
+            counts["sandbox_dead_targets"] += world.get(m[1]) in dead
+        elif m := re.match(r"\$sandbox_log_sc\((\w+), axis\)$", stmt):
+            logged.append(m[1])
+        else:
+            assert stmt == "eligible[].add(1)", stmt
+            pool.append(1)
+    return bool(pool), logged
+
+
+def test_one_dead_variant_keeps_the_arc_out() -> None:
+    for world in ({"CZE": "gone", "POL": "gone"}, {"FRA": "gone", "ENG": "gone"}):
+        assert draw(world) == (False, ["sc_skip_targets"]), world
+
+
+def test_one_living_target_per_variant_is_enough() -> None:
+    assert draw({}) == (True, [])
+    assert draw({"CZE": "gone", "ENG": "subject"}) == (True, [])
+
+
+def test_subject_or_faction_member_counts_as_dead() -> None:
+    for world in ({"CZE": "subject", "POL": "faction"}, {"FRA": "faction", "ENG": "subject"},
+                  {"CZE": "gone", "POL": "subject"}):
+        assert draw(world) == (False, ["sc_skip_targets"]), world
+
+
+def test_derail_arms_count_with_the_shared_dead_test() -> None:
+    text = MACROS.read_text(encoding="utf-8")
+    for n in range(1, 5):
+        arm = text.split(f"macro sandbox_check_targets_derail{n}(")[1].split("\n\n")[0]
+        assert arm.count("$sandbox_count_dead_target(") == n, arm
+        assert "is_subject_of" not in arm and "is_in_faction_with" not in arm, arm
+
+
+def test_closed_path_logs_no_dead_target_skip() -> None:
+    mod = make_mod({"axis_expansion.toml": SKIP_SPEC})
+    add_trigger(mod, "sandbox_axis_lost")
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    body = gen.split("gen_axis_expansion_eligible():\n")[1].split("\n\n")[0].splitlines()
+    # The dead-target test lives wholly under the `else:` of the other skip.
+    assert [l for l in body if l.startswith("    ") and not l.startswith("      ")] == [
+        "    if GER->sandbox_axis_lost():", "    else:"], body
 
 
 def main() -> int:
