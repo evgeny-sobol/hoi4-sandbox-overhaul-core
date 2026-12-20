@@ -1934,6 +1934,26 @@ def coverage(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
     return errors
 
 
+OFFER_RE = re.compile(r"\beligible\[\]\.add\((\d+)\)")
+
+
+def offer_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
+    """A hand-written `eligible[].add(N)` must name a numbered spec.
+
+    Without one the arc has no generated targets, ladder or derail, so drawing
+    it parks the director for the rest of the session.
+    """
+    hsl_path = mod_dir / SCENARIO_HSL_REL
+    if not hsl_path.is_file():
+        return []  # coverage() reports the missing catalog
+    numbers = {d["number"] for _, d in specs if is_wired(d)}
+    lines = hsl_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return [f"{SCENARIO_HSL_REL.as_posix()}:{lineno}: offers arc {num}, which no spec with a number declares"
+            for lineno, line in enumerate(lines, 1)
+            for num in OFFER_RE.findall(line.split("#", 1)[0])
+            if int(num) not in numbers]
+
+
 def load_trees(mod_dir: Path, specs: list[tuple[str, dict]],
                stems: dict[str, str]) -> tuple[dict[str, Tree], list[str]]:
     """Compiled focus tree per aggressor."""
@@ -2007,8 +2027,8 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     suppressed = expected_suppress(specs)
     if errors:
         return count, errors
-    cov_errs = (coverage(mod_dir, specs) + release_hook_errors(mod_dir, specs)
-                + skip_trigger_errors(mod_dir, specs))
+    cov_errs = (coverage(mod_dir, specs) + offer_errors(mod_dir, specs)
+                + release_hook_errors(mod_dir, specs) + skip_trigger_errors(mod_dir, specs))
     errors.extend(cov_errs)
     if errors:
         return count, errors
@@ -2102,6 +2122,7 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     errors.extend(gerrs)
     suppressed = expected_suppress(specs)
     errors.extend(coverage(mod_dir, specs))
+    errors.extend(offer_errors(mod_dir, specs))
     errors.extend(release_hook_errors(mod_dir, specs))
     errors.extend(skip_trigger_errors(mod_dir, specs))
     for agg in sorted(set(expected) | set(suppressed) | spec_aggressors(specs)):

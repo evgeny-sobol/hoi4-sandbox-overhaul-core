@@ -221,36 +221,6 @@ def check_handwritten_hooks(catalog_text: str) -> None:
         )
 
 
-def preserve_unnumbered_arcs(old: str, new: str) -> str:
-    """Keep arc blocks the specs do not number.
-
-    A draft spec with no `number` (USA, arc 7) is invisible to the builder,
-    but a previous hooks file may already carry its wargoal gate. Dropping
-    that block on regen would silence `sc_goal_end` for an arc the repick
-    pool can still draw.
-    """
-    pat = re.compile(r"^  if global\.sandbox_scenario == (\d+):\s*$", re.M)
-
-    def blocks(text: str) -> dict[int, str]:
-        matches = list(pat.finditer(text))
-        out: dict[int, str] = {}
-        for i, m in enumerate(matches):
-            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-            out[int(m.group(1))] = text[m.start():end].strip("\n") + "\n"
-        return out
-
-    old_blocks = blocks(old)
-    new_ids = set(blocks(new))
-    extra = [old_blocks[n] for n in sorted(old_blocks) if n not in new_ids]
-    if not extra:
-        return new
-    print(
-        "kept unnumbered arcs "
-        + ", ".join(str(n) for n in sorted(old_blocks) if n not in new_ids)
-    )
-    return new.rstrip() + "\n" + "".join(extra)
-
-
 def write_on_actions(mod: Path) -> None:
     """Write the mod's on_actions file from the core skeleton.
 
@@ -311,8 +281,6 @@ def main() -> None:
     check_handwritten_hooks(text)
     dst.parent.mkdir(parents=True, exist_ok=True)
     rendered = "\n".join(build(arcs, aggressors))
-    if dst.exists():
-        rendered = preserve_unnumbered_arcs(dst.read_text(encoding="utf-8"), rendered)
     dst.write_text(rendered, encoding="utf-8", newline="\n")
     write_on_actions(mod)
     print(

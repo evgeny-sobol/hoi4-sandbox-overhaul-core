@@ -578,6 +578,25 @@ def test_spec_number_missing_from_code_fails() -> None:
     assert "matches no arc" in r.stdout
 
 
+def test_offered_id_without_numbered_spec_fails() -> None:
+    offers = ("sandbox_scenario_maybe_repick():\n"
+              "  eligible[].add(1)\n"
+              "  # eligible[].add(5) in a comment is no offer\n"
+              "  eligible[].add(7)\n")
+    draft = (GOOD_SPEC.replace('id = "axis_expansion"', 'id = "parked"')
+             .replace('status = "ready"', 'status = "draft"').replace("number = 1\n", ""))
+    specs = {"axis_expansion.toml": GOOD_SPEC, "parked.toml": draft}
+    mod = make_mod(specs, hsl=default_hsl(1) + offers.replace("  eligible[].add(7)\n", ""))
+    assert run(mod).returncode == 0
+    assert run(mod, "--check").returncode == 0
+    (mod / "common" / "scripted_effects" / "99_sandbox_scenarios.hsl").write_text(
+        default_hsl(1) + offers, encoding="utf-8")
+    for r in (run(mod, "--check"), run(mod)):
+        assert r.returncode == 1, r.stdout
+        assert "offers arc 7, which no spec with a number declares" in r.stdout, r.stdout
+        assert "offers arc 1" not in r.stdout and "offers arc 5" not in r.stdout, r.stdout
+
+
 def test_stale_boost_pruned_on_apply() -> None:
     # Issue 30: an out-of-plan focus is stripped of both owned splices on
     # apply, and --check fails until it is.
