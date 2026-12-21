@@ -29,13 +29,14 @@ latter is parsed as an on_actions file and rejects anything that is not
 "Unexpected token" and every call site in the skeleton becomes an
 "Invalid effect".
 
-Three hooks cannot be derived from the catalog and stay hand-written in the
-mod's catalog file:
+Three hooks cannot be derived from the catalog and stay hand-written. Two are
+in the mod's catalog file:
   sandbox_arc_on_weekly()              - extra weekly fuse retries (e.g. AFG BoP)
-  sandbox_arc_tick_hosts()             - extra monthly tick hosts past USA
   sandbox_delay_capped_cw_missions_mod() - extra capped-civil-war mission ids
+and one is a trigger in the mod's 99_sandbox_scenario_triggers.hsl:
+  sandbox_arc_tick_hosts               - extra upkeep hosts past USA
 
-The last one is called by the core sandbox_delay_capped_cw_missions() loop,
+The mission hook is called by the core sandbox_delay_capped_cw_missions() loop,
 which keeps only the mission ids that exist in vanilla. A mod appends its own
 ids there so the shared core never references content it does not have.
 
@@ -50,6 +51,7 @@ import tomllib
 from pathlib import Path
 
 CATALOG_REL = "common/scripted_effects/99_sandbox_scenarios.hsl"
+TRIGGERS_REL = "common/scripted_triggers/99_sandbox_scenario_triggers.hsl"
 ON_ACTIONS_REL = "common/on_actions/99_sandbox_on_actions.hsl"
 OUTPUT_REL = "common/scripted_effects/99_sandbox_arc_hooks.hsl"
 
@@ -171,7 +173,6 @@ def build(arcs, aggressors) -> list[str]:
         "# catalog (common/scripted_effects/99_sandbox_scenarios.hsl).",
         "# Do not edit by hand; hand-written hooks live in the catalog:",
         "#   sandbox_arc_on_weekly()  - extra weekly fuse retries",
-        "#   sandbox_arc_tick_hosts() - extra monthly tick hosts past USA",
         "",
         "# sc_goal_end per-arc tag gates (runs under phase < 3).",
         "sandbox_arc_wargoal_expire_hook():",
@@ -195,7 +196,11 @@ def build(arcs, aggressors) -> list[str]:
     return out
 
 
-HANDWRITTEN = ("sandbox_arc_on_weekly", "sandbox_arc_tick_hosts")
+HANDWRITTEN = ("sandbox_arc_on_weekly",)
+
+# Asked by the core sandbox_is_host trigger, so every mod must define it
+# (`always(no)` when it has no host past USA).
+TRIGGER_HOOKS = ("sandbox_arc_tick_hosts",)
 
 # Called from the core sandbox_delay_capped_cw_missions() loop. The core keeps
 # only the mission ids that exist in vanilla; a mod appends its own ids here,
@@ -203,11 +208,22 @@ HANDWRITTEN = ("sandbox_arc_on_weekly", "sandbox_arc_tick_hosts")
 MOD_CATALOG_HOOKS = ("sandbox_delay_capped_cw_missions_mod",)
 
 
+def check_trigger_hooks(triggers_text: str) -> None:
+    missing = [n for n in TRIGGER_HOOKS
+               if not re.search(rf"^{n}:", triggers_text, re.M)]
+    if missing:
+        raise SystemExit(
+            f"error: {TRIGGERS_REL} must define {', '.join(missing)} "
+            "(use `always(no)` when there is nothing to add); the shared core "
+            "asks it"
+        )
+
+
 def check_handwritten_hooks(catalog_text: str) -> None:
     """Verify the catalog defines every hook the shared core calls.
 
     The arc hooks are called unconditionally by the on_actions skeleton:
-    the expire hook is generated here, the other two must come from the mod's
+    the expire hook is generated here, the weekly one must come from the mod's
     catalog or the call dangles as an invalid effect. The mod-missions hook is called by
     the core weekly mission-delay loop for the same reason. A mod with nothing
     to add writes `pass`.
@@ -279,6 +295,7 @@ def main() -> None:
     check_consistency(arcs, aggressors)
 
     check_handwritten_hooks(text)
+    check_trigger_hooks((mod / TRIGGERS_REL).read_text(encoding="utf-8"))
     dst.parent.mkdir(parents=True, exist_ok=True)
     rendered = "\n".join(build(arcs, aggressors))
     dst.write_text(rendered, encoding="utf-8", newline="\n")
