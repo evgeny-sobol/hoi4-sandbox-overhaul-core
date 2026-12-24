@@ -9,6 +9,7 @@ Usage:
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -197,8 +198,29 @@ def default_hsl(*scenarios: int) -> str:
     return "\n".join(lines)
 
 
+def tree_from_graph(graph: str) -> str:
+    """Compiled-tree stand-in for a graph fixture: one prerequisite block per
+    edge, except that mutually exclusive parents share one (they can only be
+    alternatives). Tests of other OR blocks pass their own tree."""
+    ids = dict(re.findall(r'(n\d+)[\(\[\{]+"([^"]+)"', graph))
+    pre: dict[str, list[str]] = {f: [] for f in ids.values()}
+    mutex: dict[str, list[str]] = {f: [] for f in ids.values()}
+    for a, kind, b in re.findall(r"^\s*(n\d+)\s*(-->|x--x)\s*(n\d+)", graph, re.M):
+        (pre if kind == "-->" else mutex)[ids[b]].append(ids[a])
+    out = ["focus_tree = {"]
+    for focus in ids.values():
+        out.append(f"\tfocus = {{\n\t\tid = {focus}")
+        parents = pre[focus]
+        forked = any(m in parents for p in parents for m in mutex[p])
+        for block in ([parents] if forked else [[p] for p in parents]):
+            out.append(f"\t\tprerequisite = {{ {' '.join(f'focus = {p}' for p in block)} }}")
+        out += [f"\t\tmutually_exclusive = {{ focus = {m} }}" for m in mutex[focus]]
+        out.append("\t}")
+    return "\n".join(out + ["}"]) + "\n"
+
+
 def make_mod(spec_files: dict[str, str], graph: str = GRAPH, include: str = INCLUDE,
-             hsl: str | None = None) -> Path:
+             hsl: str | None = None, tree: str | None = None) -> Path:
     tmp = Path(tempfile.mkdtemp(prefix="spec-test-"))
     (tmp / "docs" / "scenarios").mkdir(parents=True)
     (tmp / "docs" / "gdd" / "National Focuses").mkdir(parents=True)
@@ -208,6 +230,8 @@ def make_mod(spec_files: dict[str, str], graph: str = GRAPH, include: str = INCL
         (tmp / "docs" / "scenarios" / name).write_text(textwrap.dedent(body), encoding="utf-8")
     (tmp / "docs" / "gdd" / "National Focuses" / "germany.md").write_text(graph, encoding="utf-8")
     (tmp / "common" / "national_focus" / "germany.include").write_text(include, encoding="utf-8")
+    (tmp / "common" / "national_focus" / "germany.txt").write_text(
+        tree_from_graph(graph) if tree is None else tree, encoding="utf-8")
     (tmp / "common" / "scripted_effects" / "99_sandbox_scenarios.hsl").write_text(
         default_hsl() if hsl is None else hsl, encoding="utf-8")
     return tmp
@@ -358,6 +382,7 @@ gen_axis_expansion_set_targets():
     global.&sandbox_targets[].add(ENG)
 
 gen_axis_expansion_seed():
+  global.&sandbox_scenario_civil_war_max_months = 12
   GER:
     sandbox_seed_from_targets()
 
@@ -373,10 +398,6 @@ gen_axis_expansion_tick():
           global.&sandbox_scenario_phase = 2
           $sandbox_log_sc(sc_phase, peak)
           sandbox_fire_axis_peak()
-        elif GER->is_ai(no):
-          global.&sandbox_scenario_phase = 2
-          $sandbox_log_sc(sc_phase, peak)
-          sandbox_fire_axis_peak()
         elif global.sandbox_scenario_arc_months >= 36:
           global.&sandbox_scenario_phase = 2
           $sandbox_log_sc(sc_phase, peak)
@@ -384,10 +405,6 @@ gen_axis_expansion_tick():
     else:
       GER:
         if has_completed_focus(GER_demand_sudetenland):
-          global.&sandbox_scenario_phase = 2
-          $sandbox_log_sc(sc_phase, peak)
-          sandbox_fire_axis_peak()
-        elif GER->is_ai(no):
           global.&sandbox_scenario_phase = 2
           $sandbox_log_sc(sc_phase, peak)
           sandbox_fire_axis_peak()
@@ -489,12 +506,30 @@ gen_axis_expansion_pin():
     global.&sandbox_scenario = 1
 
 gen_axis_expansion_eligible():
-  if country_exists(GER):
-    eligible[].add(1)
+  if country_exists(GER) and GER->is_ai(yes) and not GER->has_war_with(CZE) and not GER->has_war_with(POL) and not GER->has_war_with(FRA) and not GER->has_war_with(ENG):
+    if GER->has_capitulated():
+      $sandbox_log_sc(sc_skip_capitulated, axis)
+    else:
+      sandbox_variant_dead = 0
+      sandbox_dead_targets = 0
+      $sandbox_count_dead_target(GER, CZE)
+      $sandbox_count_dead_target(GER, POL)
+      if sandbox_dead_targets == 2:
+        sandbox_variant_dead = 1
+      sandbox_dead_targets = 0
+      $sandbox_count_dead_target(GER, FRA)
+      $sandbox_count_dead_target(GER, ENG)
+      if sandbox_dead_targets == 2:
+        sandbox_variant_dead = 1
+      if sandbox_variant_dead == 1:
+        $sandbox_log_sc(sc_skip_targets, axis)
+      else:
+        eligible[].add(1)
 
 gen_axis_expansion_pick_log():
   if global.sandbox_scenario == 1:
     $sandbox_log_sc(sc_pick, axis)
+
 
 sandbox_select_axis_joiners():
   global.&scenario_join_same_ideology = 0
@@ -558,6 +593,25 @@ def test_spec_number_missing_from_code_fails() -> None:
     r = run(mod, "--check")
     assert r.returncode == 1, r.stdout
     assert "matches no arc" in r.stdout
+
+
+def test_offered_id_without_numbered_spec_fails() -> None:
+    offers = ("sandbox_scenario_maybe_repick():\n"
+              "  eligible[].add(1)\n"
+              "  # eligible[].add(5) in a comment is no offer\n"
+              "  eligible[].add(7)\n")
+    draft = (GOOD_SPEC.replace('id = "axis_expansion"', 'id = "parked"')
+             .replace('status = "ready"', 'status = "draft"').replace("number = 1\n", ""))
+    specs = {"axis_expansion.toml": GOOD_SPEC, "parked.toml": draft}
+    mod = make_mod(specs, hsl=default_hsl(1) + offers.replace("  eligible[].add(7)\n", ""))
+    assert run(mod).returncode == 0
+    assert run(mod, "--check").returncode == 0
+    (mod / "common" / "scripted_effects" / "99_sandbox_scenarios.hsl").write_text(
+        default_hsl(1) + offers, encoding="utf-8")
+    for r in (run(mod, "--check"), run(mod)):
+        assert r.returncode == 1, r.stdout
+        assert "offers arc 7, which no spec with a number declares" in r.stdout, r.stdout
+        assert "offers arc 1" not in r.stdout and "offers arc 5" not in r.stdout, r.stdout
 
 
 def test_stale_boost_pruned_on_apply() -> None:
@@ -773,6 +827,313 @@ def test_hold_gate_partial_fields_fail() -> None:
     r = run(mod)
     assert r.returncode == 1, r.stdout
     assert "hold fields come as a set" in r.stdout
+
+
+def eligible_line(gen: str, func: str = "gen_axis_expansion_eligible():") -> str:
+    lines = gen.splitlines()
+    return lines[lines.index(func) + 1]
+
+
+def test_has_dlc_absent_emits_no_dlc_gate() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "has_dlc" not in gen
+    assert eligible_line(gen) == (
+        "  if country_exists(GER) and GER->is_ai(yes)"
+        " and not GER->has_war_with(CZE) and not GER->has_war_with(POL)"
+        " and not GER->has_war_with(FRA) and not GER->has_war_with(ENG):"
+    )
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_empty_list_emits_no_dlc_gate() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = []')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "has_dlc" not in gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_single_entry_gates_eligible() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = ["Man the Guns"]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    line = eligible_line(gen)
+    assert 'and has_dlc("Man the Guns")' in line
+    assert line.endswith('and has_dlc("Man the Guns"):')
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_multiple_entries_gate_eligible() -> None:
+    spec = GOOD_SPEC.replace(
+        'key = "axis"', 'key = "axis"\nhas_dlc = ["Man the Guns", "La Resistance"]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    line = eligible_line(gen)
+    assert line.count('has_dlc("') == 2
+    assert 'and has_dlc("Man the Guns") and has_dlc("La Resistance")' in line
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_not_a_list_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = "Man the Guns"')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc" in r.stdout
+
+
+def test_has_dlc_empty_string_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = [""]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc" in r.stdout
+
+
+def test_has_dlc_whitespace_string_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = ["  "]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc" in r.stdout
+
+
+def test_has_dlc_non_string_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc = [1]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc" in r.stdout
+
+
+def test_has_dlc_any_empty_list_emits_no_dlc_gate() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc_any = []')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "has_dlc" not in gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_any_single_entry_gates_eligible() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc_any = ["No Step Back"]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    line = eligible_line(gen)
+    assert line.endswith('and has_dlc("No Step Back"):')
+    assert " or " not in line
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_any_multiple_entries_gate_eligible() -> None:
+    spec = GOOD_SPEC.replace(
+        'key = "axis"',
+        'key = "axis"\nhas_dlc_any = ["Poland: United and Ready", "No Step Back"]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    line = eligible_line(gen)
+    assert 'and (has_dlc("Poland: United and Ready") or has_dlc("No Step Back"))' in line
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_and_any_both_gate_eligible() -> None:
+    spec = GOOD_SPEC.replace(
+        'key = "axis"',
+        'key = "axis"\nhas_dlc = ["Man the Guns"]\nhas_dlc_any = ["Poland: United and Ready", "No Step Back"]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    line = eligible_line(gen)
+    assert 'and has_dlc("Man the Guns")' in line
+    assert 'and (has_dlc("Poland: United and Ready") or has_dlc("No Step Back"))' in line
+    assert run(mod, "--check").returncode == 0
+
+
+def test_has_dlc_any_not_a_list_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc_any = "No Step Back"')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc_any" in r.stdout
+
+
+def test_has_dlc_any_empty_string_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc_any = ["  "]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc_any" in r.stdout
+
+
+def test_has_dlc_any_non_string_fails() -> None:
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\nhas_dlc_any = [1]')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "has_dlc_any" in r.stdout
+
+
+def test_poland_graph_alias() -> None:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog as b
+    assert b.graph_path_for(Path("mod"), "POL").name == "poland.md"
+    assert b.include_path_for(Path("mod"), "POL").name == "poland.include"
+
+
+def test_romania_graph_alias() -> None:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog as b
+    assert b.graph_path_for(Path("mod"), "ROM").name == "romania.md"
+    assert b.include_path_for(Path("mod"), "ROM").name == "romania.include"
+
+
+def test_persia_graph_alias() -> None:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog as b
+    assert b.graph_path_for(Path("mod"), "PER").name == "persia.md"
+    assert b.include_path_for(Path("mod"), "PER").name == "persia.include"
+
+
+def test_civil_war_max_months_absent_stamps_default_12() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "global.&sandbox_scenario_civil_war_max_months = 12" in gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_civil_war_max_months_declared_stamps_value() -> None:
+    spec = GOOD_SPEC.replace(
+        'notes = "Rationale."',
+        'notes = "Rationale."\n\n[gate]\ncivil_war_max_months = 24')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "global.&sandbox_scenario_civil_war_max_months = 24" in gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_civil_war_max_months_with_hold_stamps_value() -> None:
+    spec = GOOD_SPEC.replace(
+        'notes = "Rationale."',
+        'notes = "Rationale."\n\n[gate]\nhold_ideology = "neutrality"'
+        '\nhold_max_months = 30\nhold_reason = "no_regime_change"'
+        '\ncivil_war_max_months = 18')
+    mod = make_mod({"axis_expansion.toml": spec})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "global.&sandbox_scenario_civil_war_max_months = 18" in gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_civil_war_max_months_below_12_fails() -> None:
+    spec = GOOD_SPEC.replace(
+        'notes = "Rationale."',
+        'notes = "Rationale."\n\n[gate]\ncivil_war_max_months = 6')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "civil_war_max_months" in r.stdout
+
+
+def test_civil_war_max_months_non_int_fails() -> None:
+    spec = GOOD_SPEC.replace(
+        'notes = "Rationale."',
+        'notes = "Rationale."\n\n[gate]\ncivil_war_max_months = "24"')
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "civil_war_max_months" in r.stdout
+
+
+def test_turkey_graph_alias() -> None:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog as b
+    assert b.graph_path_for(Path("mod"), "TUR").name == "turkey.md"
+    assert b.include_path_for(Path("mod"), "TUR").name == "turkey.include"
+
+
+def test_brazil_graph_alias() -> None:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog as b
+    assert b.graph_path_for(Path("mod"), "BRA").name == "brazil.md"
+    assert b.include_path_for(Path("mod"), "BRA").name == "brazil.include"
+
+
+def test_china_sea_graph_alias() -> None:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog as b
+    assert b.graph_path_for(Path("mod"), "CHI").name == "china_nationalist_sea.md"
+    assert b.include_path_for(Path("mod"), "CHI").name == "china_nationalist_sea.include"
+
+
+KAISER_PROBE_SPEC = """\
+id = "kaiser_probe"
+number = 16
+status = "ready"
+aggressor = "GER"
+key = "kaiser"
+
+targets = { a = ["BEL", "LUX"], b = ["POL"] }
+
+notes = "Kaiser probe."
+
+suppress = ["GER_remilitarize_the_rhineland"]
+
+[ladder]
+crises_at_month = 14
+peak_at_month = 28
+crises_func = "sandbox_fire_kaiser_crises"
+peak_func = "sandbox_fire_kaiser_peak"
+
+[joiners]
+select = "top_n_by_scorer"
+n = 2
+invite_event = "sandbox_probe.4"
+
+[[paths]]
+variants = ["a"]
+focuses = ["GER_anschluss", "GER_demand_sudetenland"]
+
+[[paths]]
+variants = ["b"]
+focuses = ["GER_anschluss"]
+"""
+
+
+def test_multi_arc_aggressor_scopes_boosts_and_suppresses() -> None:
+    # Two wired arcs share aggressor GER: every boost/suppress splice must
+    # carry its own arc number so arc 16's suppress of remilitarize (an
+    # arc-1 key focus) never closes it during arc 1, and vice versa.
+    mod = make_mod(
+        {"axis_expansion.toml": GOOD_SPEC, "kaiser_probe.toml": KAISER_PROBE_SPEC},
+        hsl=default_hsl(1, 16))
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "germany.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost_arc(1)" in inc
+    assert "$ai_scenario_focus_boost_arc(16)" in inc
+    assert "$ai_scenario_focus_boost_variant_arc(16, a)" in inc
+    assert "$ai_scenario_focus_suppress_arc(16)" in inc
+    assert "$ai_scenario_focus_boost()" not in inc
+    assert "$ai_scenario_focus_suppress()" not in inc
+    block = focus_block(inc, "GER_remilitarize_the_rhineland")
+    assert "$ai_scenario_focus_boost_arc(1)" in block
+    assert "$ai_scenario_focus_suppress_arc(16)" in block
+    assert run(mod, "--check").returncode == 0
 
 
 AFTER_GRAPH = """\
@@ -1078,7 +1439,7 @@ def test_three_variants_roll_and_tick() -> None:
     assert "has_completed_focus(GER_a2)" in gen
     assert "has_completed_focus(GER_b2)" in gen
     assert "global.sandbox_scenario_arc_months >= 36" in gen
-    assert "->is_ai(no)" in gen
+    assert "->is_ai(no)" not in gen
 
 
 def test_uncovered_variant_fails() -> None:
@@ -1098,6 +1459,479 @@ def test_unknown_path_variant_fails() -> None:
     r = run(mod)
     assert r.returncode == 1, r.stdout
     assert "not targets keys" in r.stdout
+
+
+def test_tree_override_uses_named_graph_and_include() -> None:
+    # Per-spec tree stem: the arc reads its named graph and splices its
+    # named include, not the aggressor's default alias target (the Rt56
+    # Hungary arc runs on hungary_wuw while vanilla Hungary uses hungary).
+    spec = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\ntree = "germany_alt"')
+    mod = make_mod({"axis_expansion.toml": spec})
+    (mod / "docs" / "gdd" / "National Focuses" / "germany.md").rename(
+        mod / "docs" / "gdd" / "National Focuses" / "germany_alt.md")
+    (mod / "common" / "national_focus" / "germany.include").rename(
+        mod / "common" / "national_focus" / "germany_alt.include")
+    (mod / "common" / "national_focus" / "germany.txt").rename(
+        mod / "common" / "national_focus" / "germany_alt.txt")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "germany_alt.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost()" in focus_block(inc, "GER_anschluss")
+    assert run(mod, "--check").returncode == 0
+
+
+def test_wuw_prefixed_focus_ids_pass_validation() -> None:
+    # Rt56 wuw trees namespace their focuses wuw_<TAG>_...; the graph id
+    # scan must see the whole id, not just the uppercase tail.
+    graph = FORK_GRAPH.replace("GER_fork_", "wuw_GER_fork_")
+    include = FORK_INCLUDE.replace("GER_fork_", "wuw_GER_fork_")
+    spec = FORK_SPEC.replace("GER_fork_", "wuw_GER_fork_")
+    mod = make_mod({"fork_probe.toml": spec}, graph=graph, include=include,
+                   hsl=default_hsl(9))
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "germany.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost()" in focus_block(inc, "wuw_GER_fork_a")
+    assert run(mod, "--check").returncode == 0
+
+
+def test_colombia_graph_alias() -> None:
+    # COL has no col.md graph: the alias resolves the colombia stem for
+    # both the graph read and the splice include (Rt56 Gran Colombia).
+    graph = GRAPH.replace("GER_", "COL_")
+    include = INCLUDE.replace("GER_", "COL_")
+    spec = GOOD_SPEC.replace('aggressor = "GER"', 'aggressor = "COL"').replace("GER_", "COL_")
+    mod = make_mod({"axis_expansion.toml": spec}, graph=graph, include=include)
+    (mod / "docs" / "gdd" / "National Focuses" / "germany.md").rename(
+        mod / "docs" / "gdd" / "National Focuses" / "colombia.md")
+    (mod / "common" / "national_focus" / "germany.include").rename(
+        mod / "common" / "national_focus" / "colombia.include")
+    (mod / "common" / "national_focus" / "germany.txt").rename(
+        mod / "common" / "national_focus" / "colombia.txt")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "colombia.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost()" in focus_block(inc, "COL_anschluss")
+    assert run(mod, "--check").returncode == 0
+
+
+def test_yugoslavia_graph_alias() -> None:
+    # YUG has no yug.md graph: the alias resolves the yugoslavia stem
+    # for both the graph read and the splice include (Rt56 Greater
+    # Yugoslavia arc).
+    graph = GRAPH.replace("GER_", "YUG_")
+    include = INCLUDE.replace("GER_", "YUG_")
+    spec = GOOD_SPEC.replace('aggressor = "GER"', 'aggressor = "YUG"').replace("GER_", "YUG_")
+    mod = make_mod({"axis_expansion.toml": spec}, graph=graph, include=include)
+    (mod / "docs" / "gdd" / "National Focuses" / "germany.md").rename(
+        mod / "docs" / "gdd" / "National Focuses" / "yugoslavia.md")
+    (mod / "common" / "national_focus" / "germany.include").rename(
+        mod / "common" / "national_focus" / "yugoslavia.include")
+    (mod / "common" / "national_focus" / "germany.txt").rename(
+        mod / "common" / "national_focus" / "yugoslavia.txt")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "yugoslavia.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost()" in focus_block(inc, "YUG_anschluss")
+    assert run(mod, "--check").returncode == 0
+
+
+def test_saudi_arabia_graph_alias() -> None:
+    # SAU has no sau.md graph: the alias resolves the saudi_arabia stem
+    # for both the graph read and the splice include (Rt56 Arabian
+    # Expansion arc).
+    graph = GRAPH.replace("GER_", "SAU_")
+    include = INCLUDE.replace("GER_", "SAU_")
+    spec = GOOD_SPEC.replace('aggressor = "GER"', 'aggressor = "SAU"').replace("GER_", "SAU_")
+    mod = make_mod({"axis_expansion.toml": spec}, graph=graph, include=include)
+    (mod / "docs" / "gdd" / "National Focuses" / "germany.md").rename(
+        mod / "docs" / "gdd" / "National Focuses" / "saudi_arabia.md")
+    (mod / "common" / "national_focus" / "germany.include").rename(
+        mod / "common" / "national_focus" / "saudi_arabia.include")
+    (mod / "common" / "national_focus" / "germany.txt").rename(
+        mod / "common" / "national_focus" / "saudi_arabia.txt")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    inc = (mod / "common" / "national_focus" / "saudi_arabia.include").read_text(encoding="utf-8")
+    assert "$ai_scenario_focus_boost()" in focus_block(inc, "SAU_anschluss")
+    assert run(mod, "--check").returncode == 0
+
+
+def test_tree_non_string_fails() -> None:
+    bad = GOOD_SPEC.replace('key = "axis"', 'key = "axis"\ntree = 9')
+    mod = make_mod({"axis_expansion.toml": bad})
+    r = run(mod)
+    assert r.returncode == 1, r.stdout
+    assert "tree" in r.stdout
+
+
+OR_TREE = """\
+focus_tree = {
+\tfocus = {
+\t\tid = GER_remilitarize_the_rhineland
+\t}
+\tfocus = {
+\t\tid = GER_left
+\t\tprerequisite = { focus = GER_remilitarize_the_rhineland }
+\t\tmutually_exclusive = { focus = GER_no_left }
+\t}
+\tfocus = {
+\t\tid = GER_right
+\t\tprerequisite = { focus = GER_remilitarize_the_rhineland }
+\t\tmutually_exclusive = { focus = GER_no_right }
+\t}
+\tfocus = {
+\t\tid = GER_anschluss
+\t\tlog = "a # inside a string is not a comment }"
+\t\tprerequisite = { focus = GER_left focus = GER_right }
+\t}
+\tfocus = {
+\t\tid = GER_demand_sudetenland
+\t\tprerequisite = { focus = GER_anschluss }
+\t\tmutually_exclusive = { focus = GER_other_end }
+\t}
+\tfocus = { id = GER_no_left }
+\tfocus = { id = GER_no_right }
+\tfocus = { id = GER_other_end }
+}
+"""
+
+
+def _builder():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import build_scenario_catalog
+    return build_scenario_catalog
+
+
+def test_closing_sets_follow_and_or_prerequisites() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=OR_TREE)
+    b = _builder()
+    tree = b.load_tree(mod / "common" / "national_focus" / "germany.txt")
+    sets = b.closing_sets(tree, ["GER_demand_sudetenland"])
+    # One direct fork closes alone; an OR block needs both alternatives closed.
+    assert sets == [frozenset({"GER_other_end"}), frozenset({"GER_no_left", "GER_no_right"})], sets
+
+
+def test_closed_path_gates_eligibility() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=OR_TREE)
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert ("      if GER->sandbox_axis_path_closed():\n"
+            "        $sandbox_log_sc(sc_skip, axis)\n"
+            "      else:\n"
+            "        sandbox_variant_dead = 0\n") in gen, gen
+    triggers = (mod / "common" / "scripted_triggers" / "99_sandbox_scenario_path_gen.hsl").read_text(encoding="utf-8")
+    assert "focus = GER_other_end\n      progress > 0" in triggers, triggers
+    assert "    AND:\n      OR:\n        has_completed_focus(GER_no_left)" in triggers, triggers
+    assert run(mod, "--check").returncode == 0
+
+
+def test_open_tree_has_no_path_gate() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "path_closed" not in gen and "gen_scenario_release_grants" not in gen
+
+
+def test_stale_path_triggers_fail_check() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=OR_TREE)
+    assert run(mod).returncode == 0
+    path = mod / "common" / "scripted_triggers" / "99_sandbox_scenario_path_gen.hsl"
+    path.write_text("# edited\n", encoding="utf-8")
+    r = run(mod, "--check")
+    assert r.returncode == 1 and "stale generated path triggers" in r.stdout, r.stdout
+
+
+GRANT_SPEC = GOOD_SPEC.replace(
+    "[ladder]",
+    '[grant]\nflags = ["GER_old_officers_back"]\nkeep_if_started = "GER_anschluss"\n\n[ladder]')
+
+
+def test_grant_sets_and_releases_flag() -> None:
+    hsl = default_hsl() + "sandbox_scenario_tick():\n  gen_scenario_release_grants()\n"
+    mod = make_mod({"axis_expansion.toml": GRANT_SPEC}, hsl=hsl)
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "    if not has_country_flag(GER_old_officers_back):\n      set_country_flag(GER_old_officers_back)" in gen, gen
+    assert "not sandbox_axis_grant_kept():\n        clr_country_flag(GER_old_officers_back)" in gen, gen
+
+
+def test_grant_without_hand_hook_fails() -> None:
+    mod = make_mod({"axis_expansion.toml": GRANT_SPEC})
+    r = run(mod)
+    assert r.returncode == 1 and "is never called" in r.stdout, r.stdout
+
+
+def test_grant_keep_focus_outside_tree_fails() -> None:
+    spec = GRANT_SPEC.replace('keep_if_started = "GER_anschluss"', 'keep_if_started = "GER_elsewhere"')
+    r = run(make_mod({"axis_expansion.toml": spec}))
+    assert r.returncode == 1 and "grant.keep_if_started" in r.stdout, r.stdout
+
+
+def test_grant_with_hold_gate_fails() -> None:
+    spec = GRANT_SPEC.replace(
+        "[ladder]",
+        '[gate]\nhold_ideology = "neutrality"\nhold_max_months = 30\nhold_reason = "no_regime_change"\n\n[ladder]')
+    r = run(make_mod({"axis_expansion.toml": spec}))
+    assert r.returncode == 1 and "cannot be combined with a hold gate" in r.stdout, r.stdout
+
+
+# The last key focus needs GER_x, which excludes an earlier key focus.
+CONTRADICTORY_TREE = """\
+focus_tree = {
+\tfocus = { id = GER_remilitarize_the_rhineland }
+\tfocus = {
+\t\tid = GER_anschluss
+\t\tprerequisite = { focus = GER_remilitarize_the_rhineland }
+\t}
+\tfocus = {
+\t\tid = GER_x
+\t\tmutually_exclusive = { focus = GER_anschluss }
+\t}
+\tfocus = { id = GER_y }
+\tfocus = {
+\t\tid = GER_demand_sudetenland
+\t\tprerequisite = { focus = GER_anschluss }
+\t\tprerequisite = { focus = GER_x }
+\t}
+}
+"""
+
+
+def test_contradictory_path_fails() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    (mod / "common" / "national_focus" / "germany.txt").write_text(CONTRADICTORY_TREE, encoding="utf-8")
+    for extra in ((), ("--check",)):
+        r = run(mod, *extra)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert "contradictory path in variant a: GER_demand_sudetenland" in r.stdout, r.stdout
+
+
+def test_contradiction_avoided_by_or_alternative_passes() -> None:
+    tree = CONTRADICTORY_TREE.replace("prerequisite = { focus = GER_x }",
+                                      "prerequisite = { focus = GER_x focus = GER_y }")
+    r = run(make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=tree))
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_grant_of_two_flags_releases_both() -> None:
+    spec = GRANT_SPEC.replace('["GER_old_officers_back"]', '["GER_old_officers_back", "GER_crisis_over"]')
+    hsl = default_hsl() + "sandbox_scenario_tick():\n  gen_scenario_release_grants()\n"
+    mod = make_mod({"axis_expansion.toml": spec}, hsl=hsl)
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    for flag in ("GER_old_officers_back", "GER_crisis_over"):
+        assert f"      set_country_flag({flag})" in gen, gen
+        assert f"        clr_country_flag({flag})" in gen, gen
+
+
+def test_grant_without_flags_fails() -> None:
+    spec = GRANT_SPEC.replace('["GER_old_officers_back"]', "[]")
+    r = run(make_mod({"axis_expansion.toml": spec}))
+    assert r.returncode == 1 and "grant.flags" in r.stdout, r.stdout
+
+
+def available_tree(available: str) -> str:
+    """The plain fixture tree with an `available` block on the last key focus."""
+    tree = tree_from_graph(GRAPH)
+    head = "\t\tid = GER_demand_sudetenland\n"
+    assert head in tree
+    return tree.replace(head, f"{head}\t\tavailable = {{ {available} }}\n")
+
+
+def path_triggers(mod: Path) -> str:
+    path = mod / "common" / "scripted_triggers" / "99_sandbox_scenario_path_gen.hsl"
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def test_available_exclusion_closes_path() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=available_tree(
+        "NOT = { has_completed_focus = GER_review } custom_trigger_tooltip = { tooltip = x "
+        "NOT = { OR = { has_completed_focus = GER_retreat has_war = yes } } }"))
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    triggers = path_triggers(mod)
+    for focus in ("GER_review", "GER_retreat"):
+        assert f"        has_completed_focus({focus})" in triggers, triggers
+    # A focus already completed closes nothing.
+    assert "      not has_completed_focus(GER_demand_sudetenland)" in triggers, triggers
+
+
+def test_conditional_exclusion_closes_nothing() -> None:
+    for available in (
+            "OR = { NOT = { has_completed_focus = GER_review } has_war = yes }",
+            "if = { limit = { has_war = yes } NOT = { has_completed_focus = GER_review } }",
+            "NOT = { AND = { has_completed_focus = GER_review has_war = yes } }",
+            "CZE = { NOT = { has_completed_focus = CZE_review } }",
+            "has_completed_focus = GER_anschluss"):
+        mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=available_tree(available))
+        r = run(mod)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "path_closed" not in path_triggers(mod), (available, path_triggers(mod))
+
+
+def test_exclusion_of_an_earlier_key_focus_is_no_contradiction() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC},
+                   tree=available_tree("NOT = { has_completed_focus = GER_anschluss }"))
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+SKIP_SPEC = GOOD_SPEC.replace("[ladder]", 'skip_if = "sandbox_axis_lost"\n\n[ladder]')
+
+
+def add_trigger(mod: Path, name: str) -> None:
+    folder = mod / "common" / "scripted_triggers"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "99_hand.hsl").write_text(f"{name}:\n  has_war(yes)\n", encoding="utf-8")
+
+
+def test_skip_if_gates_eligibility() -> None:
+    mod = make_mod({"axis_expansion.toml": SKIP_SPEC})
+    add_trigger(mod, "sandbox_axis_lost")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert ("      if GER->sandbox_axis_lost():\n"
+            "        $sandbox_log_sc(sc_skip, axis)\n"
+            "      else:\n"
+            "        sandbox_variant_dead = 0\n") in gen, gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_skip_if_joins_the_closed_path_test() -> None:
+    mod = make_mod({"axis_expansion.toml": SKIP_SPEC}, tree=OR_TREE)
+    add_trigger(mod, "sandbox_axis_lost")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "      if GER->sandbox_axis_path_closed() or GER->sandbox_axis_lost():\n" in gen, gen
+
+
+def test_skip_if_without_the_trigger_fails() -> None:
+    r = run(make_mod({"axis_expansion.toml": SKIP_SPEC}))
+    assert r.returncode == 1 and "is not defined" in r.stdout, r.stdout
+
+
+# The pool gate's dead-target block, run against a fake world. What "dead" means
+# is read from the macro the gate and the derail arms share.
+MACROS = TOOL.parents[1] / "common" / "macros.hml"
+DEAD_TERMS = {
+    "not country_exists(_t_)": "gone",
+    "_t_->is_subject_of(_agg_)": "subject",
+    "_t_->is_in_faction_with(_agg_)": "faction",
+}
+
+
+def dead_states() -> set[str]:
+    m = re.search(r"^macro sandbox_count_dead_target\(_agg_, _t_\):\n  if (.*):\n    sandbox_dead_targets \+= 1$",
+                  MACROS.read_text(encoding="utf-8"), re.M)
+    assert m, "sandbox_count_dead_target() not found"
+    return {DEAD_TERMS[term] for term in m.group(1).split(" or ")}
+
+
+def draw(world: dict[str, str], spec: str = GOOD_SPEC) -> tuple[bool, list[str]]:
+    """(arc entered the pool, skip events logged) for countries in `world` states."""
+    mod = make_mod({"axis_expansion.toml": spec})
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8").splitlines()
+    start = lines.index("gen_axis_expansion_eligible():") + 2  # past the gate line
+    body = lines[start:lines.index("", start)]
+    dead, counts, logged, pool = dead_states(), {}, [], []
+    taken: dict[int, bool] = {}
+    skip_below = None
+    for line in body:
+        pad, stmt = len(line) - len(line.lstrip()), line.strip()
+        if skip_below is not None and pad > skip_below:
+            continue
+        skip_below = None
+        if m := re.match(r"if (\w+) == (\d+):$", stmt):
+            taken[pad] = counts[m[1]] == int(m[2])
+            skip_below = None if taken[pad] else pad
+        elif stmt == "if GER->has_capitulated():":
+            taken[pad] = world.get("GER") == "capitulated"
+            skip_below = None if taken[pad] else pad
+        elif stmt == "else:":
+            skip_below = pad if taken[pad] else None
+        elif m := re.match(r"(\w+) = (\d+)$", stmt):
+            counts[m[1]] = int(m[2])
+        elif m := re.match(r"\$sandbox_count_dead_target\(GER, (\w+)\)$", stmt):
+            counts["sandbox_dead_targets"] += world.get(m[1]) in dead
+        elif m := re.match(r"\$sandbox_log_sc\((\w+), axis\)$", stmt):
+            logged.append(m[1])
+        else:
+            assert stmt == "eligible[].add(1)", stmt
+            pool.append(1)
+    return bool(pool), logged
+
+
+def test_one_dead_variant_keeps_the_arc_out() -> None:
+    for world in ({"CZE": "gone", "POL": "gone"}, {"FRA": "gone", "ENG": "gone"}):
+        assert draw(world) == (False, ["sc_skip_targets"]), world
+
+
+def test_one_living_target_per_variant_is_enough() -> None:
+    assert draw({}) == (True, [])
+    assert draw({"CZE": "gone", "ENG": "subject"}) == (True, [])
+
+
+def test_subject_or_faction_member_counts_as_dead() -> None:
+    for world in ({"CZE": "subject", "POL": "faction"}, {"FRA": "faction", "ENG": "subject"},
+                  {"CZE": "gone", "POL": "subject"}):
+        assert draw(world) == (False, ["sc_skip_targets"]), world
+
+
+def test_derail_arms_count_with_the_shared_dead_test() -> None:
+    text = MACROS.read_text(encoding="utf-8")
+    for n in range(1, 5):
+        arm = text.split(f"macro sandbox_check_targets_derail{n}(")[1].split("\n\n")[0]
+        assert arm.count("$sandbox_count_dead_target(") == n, arm
+        assert "is_subject_of" not in arm and "is_in_faction_with" not in arm, arm
+
+
+def test_closed_path_logs_no_dead_target_skip() -> None:
+    mod = make_mod({"axis_expansion.toml": SKIP_SPEC})
+    add_trigger(mod, "sandbox_axis_lost")
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    body = gen.split("gen_axis_expansion_eligible():\n")[1].split("\n\n")[0].splitlines()
+    # The dead-target test lives wholly under the `else:` of the other skip.
+    inner = body[body.index("    else:") + 1:]
+    assert [l for l in inner if not l.startswith("        ")] == [
+        "      if GER->sandbox_axis_lost():", "      else:"], body
+
+
+def test_capitulated_aggressor_keeps_the_arc_out() -> None:
+    assert draw({"GER": "capitulated"}) == (False, ["sc_skip_capitulated"])
+    # Only the first reason is logged when the targets are dead too.
+    world = {"GER": "capitulated", "CZE": "gone", "POL": "gone"}
+    assert draw(world) == (False, ["sc_skip_capitulated"])
+
+
+def test_capitulated_aggressor_logs_no_closed_path_skip() -> None:
+    mod = make_mod({"axis_expansion.toml": SKIP_SPEC})
+    add_trigger(mod, "sandbox_axis_lost")
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    body = gen.split("gen_axis_expansion_eligible():\n")[1].split("\n\n")[0].splitlines()
+    assert [l for l in body if l.startswith("    ") and not l.startswith("      ")] == [
+        "    if GER->has_capitulated():", "    else:"], body
+
+
+def test_derail_and_gate_share_the_capitulated_test() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    derail = re.search(r"^  elif (.*):\n.*\n    \$sandbox_log_sc\(sc_derail, ger_capitulated\)$", gen, re.M)
+    gate = re.search(r"^    if (.*):\n      \$sandbox_log_sc\(sc_skip_capitulated, axis\)$", gen, re.M)
+    assert derail and gate and derail[1] == gate[1], gen
+    # One spelling in the builder, so neither side can change alone.
+    assert TOOL.read_text(encoding="utf-8").count("has_capitulated()") == 1
 
 
 def main() -> int:

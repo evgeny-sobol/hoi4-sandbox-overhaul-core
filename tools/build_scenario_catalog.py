@@ -28,7 +28,10 @@ from pathlib import Path
 STATUSES = ("ready", "draft")
 TAG_RE = re.compile(r"^[A-Z]{3}$")
 FUNC_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*$")
-FOCUS_ID_RE = re.compile(r"\b[A-Z]{2,4}_[A-Za-z0-9_]+\b")
+STEM_RE = re.compile(r"^[A-Za-z0-9_]+$")
+# Focus ids are TAG_rest, with an optional lowercase namespace prefix for
+# Rt56 wuw trees (wuw_HUN_...); the whole id must match, not just its tail.
+FOCUS_ID_RE = re.compile(r"\b(?:[a-z]+_)?[A-Z]{2,4}_[A-Za-z0-9_]+\b")
 JOIN_FILTERS = frozenset({"same_ideology", "same_continent"})
 
 # Aggressor tag -> focus-graph file stem in docs/gdd/National Focuses/.
@@ -42,7 +45,40 @@ GRAPH_ALIASES = {
     "USA": "usa",
     "FRA": "france",
     "HUN": "hungary",
+    "POL": "poland",
+    "ROM": "romania",
+    "PER": "persia",
+    "TUR": "turkey",
+    "BRA": "brazil",
+    "CHI": "china_nationalist_sea",
+    "COL": "colombia",
+    "YUG": "yugoslavia",
+    "SAU": "saudi_arabia",
 }
+
+
+def stem_for(aggressor: str, data: dict | None = None) -> str:
+    """Focus-tree file stem for an arc: the spec's optional `tree` override
+    wins over GRAPH_ALIASES. One tag can run different trees per mod (Rt56
+    Hungary plays hungary_wuw while vanilla Hungary plays hungary); the
+    stem names both the graph (<tree>.md) and the splice include
+    (<tree>.include)."""
+    if data is not None:
+        tree = data.get("tree")
+        if isinstance(tree, str) and tree:
+            return tree
+    return GRAPH_ALIASES.get(aggressor, aggressor.lower())
+
+
+def tree_stems(specs: list[tuple[str, dict]]) -> dict[str, str]:
+    """Aggressor -> tree stem, first spec wins (conflicts are errors in
+    validate_against, so every wired arc for an aggressor shares a stem)."""
+    stems: dict[str, str] = {}
+    for _, data in specs:
+        agg = data.get("aggressor")
+        if isinstance(agg, str) and agg not in stems:
+            stems[agg] = stem_for(agg, data)
+    return stems
 
 DEFAULT_VANILLA = Path(r"C:\Games\Steam\steamapps\common\Hearts of Iron IV")
 
@@ -138,6 +174,25 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
     if key is not None and (not isinstance(key, str) or not FUNC_NAME_RE.match(key)):
         errors.append(f"{name}: key must be an identifier naming the pin trigger and pick label")
 
+    # Optional focus-tree stem override (per-mod trees for one tag, e.g.
+    # Rt56 Hungary on hungary_wuw): absence keeps the GRAPH_ALIASES stem.
+    tree = data.get("tree", None)
+    if tree is not None and (not isinstance(tree, str) or not STEM_RE.match(tree)):
+        errors.append(f"{name}: tree must be a focus-tree file stem identifier")
+
+    # Optional DLC gate (ADR-0014): absence or an empty list means no gate.
+    has_dlc = data.get("has_dlc", [])
+    if not isinstance(has_dlc, list) or any(not isinstance(d, str) or not d.strip() for d in has_dlc):
+        errors.append(f"{name}: has_dlc must be a list of non-empty strings")
+
+    # Optional any-of DLC gate: at least one listed DLC must be owned, for
+    # trees vanilla unlocks under alternative DLCs (e.g. Poland: United and
+    # Ready or No Step Back). Absence or an empty list means no group.
+    has_dlc_any = data.get("has_dlc_any", [])
+    if not isinstance(has_dlc_any, list) or any(
+            not isinstance(d, str) or not d.strip() for d in has_dlc_any):
+        errors.append(f"{name}: has_dlc_any must be a list of non-empty strings")
+
     ladder = req("ladder", dict)
     if isinstance(ladder, dict):
         for key in ("crises_at_month", "peak_at_month"):
@@ -194,7 +249,12 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
                 lfuncs = data.get("ladder") or {}
                 if not (isinstance(lfuncs.get("crises_func"), str) and isinstance(lfuncs.get("peak_func"), str)):
                     errors.append(f"{name}: gate hold requires ladder crises_func and peak_func")
-            if not hold_present and "ideology" not in gate and "at_phase" not in gate:
+            cw_max = gate.get("civil_war_max_months", None)
+            if cw_max is not None and (not isinstance(cw_max, int)
+                                       or isinstance(cw_max, bool) or cw_max < 12):
+                errors.append(f"{name}: gate.civil_war_max_months must be an integer >= 12")
+            if (not hold_present and "ideology" not in gate and "at_phase" not in gate
+                    and "civil_war_max_months" not in gate):
                 errors.append(f"{name}: gate declares neither the derail pair nor the hold set")
 
     paths = req("paths", list)
@@ -258,8 +318,24 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
     if clash:
         errors.append(f"{name}: suppress focuses are also in a path: {clash}")
 
+    grant = data.get("grant", None)
+    if grant is not None:
+        flags = grant.get("flags") if isinstance(grant, dict) else None
+        keep = grant.get("keep_if_started") if isinstance(grant, dict) else None
+        if (not isinstance(flags, list) or not flags
+                or any(not isinstance(f, str) or not STEM_RE.match(f) for f in flags)):
+            errors.append(f"{name}: grant.flags must be a list of country flag names")
+        if not isinstance(keep, str):
+            errors.append(f"{name}: grant.keep_if_started must be a focus of the aggressor")
+        gate = data.get("gate")
+        if isinstance(gate, dict) and "hold_ideology" in gate:
+            # the hold derail parks the arc from the tick, past the release call
+            errors.append(f"{name}: grant cannot be combined with a hold gate")
+        if not isinstance(data.get("key"), str):
+            errors.append(f"{name}: grant requires the spec to have a key")
+
     if isinstance(aggressor, str) and TAG_RE.match(aggressor) and (key_focuses or suppress or key_after):
-        stem = GRAPH_ALIASES.get(aggressor, aggressor.lower())
+        stem = stem_for(aggressor, data)
         graph_path = graphs_dir / f"{stem}.md"
         if not graph_path.is_file():
             tried = stem if stem in GRAPH_ALIASES.values() or stem == aggressor.lower() else stem
@@ -275,6 +351,16 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
             for fid in key_after:
                 if fid not in graph_ids:
                     errors.append(f"{name}: after focus {fid!r} not in {graph_path.name}")
+            keep = grant.get("keep_if_started") if isinstance(grant, dict) else None
+            if isinstance(keep, str) and keep not in graph_ids:
+                errors.append(f"{name}: grant.keep_if_started focus {keep!r} not in {graph_path.name}")
+
+    skip_if = data.get("skip_if", None)
+    if skip_if is not None:
+        if not isinstance(skip_if, str) or not FUNC_NAME_RE.match(skip_if):
+            errors.append(f"{name}: skip_if must be a scripted trigger name")
+        if not isinstance(data.get("key"), str):
+            errors.append(f"{name}: skip_if requires the spec to have a key")
 
     return errors
 
@@ -307,6 +393,8 @@ COUNTRY_NAMES = {
 }
 
 CATALOG_REL = Path("docs/gdd/Scenarios Catalog.md")
+RELEASE_FUNC = "gen_scenario_release_grants"
+PATH_TRIGGERS_REL = Path("common/scripted_triggers/99_sandbox_scenario_path_gen.hsl")
 BOOST_ANCHOR = "      $ai_sandbox_modifier()"
 BOOST_INSERT = "      +modifier:\n        $ai_scenario_focus_boost()\n"
 BOOST_MARKER = "$ai_scenario_focus_boost"
@@ -321,15 +409,28 @@ GATE_MARKER = "$ai_scenario_focus_gate_after"
 FOCUS_LOG_MARKER = "$sandbox_log_sc_focus"
 
 
-def gated_insert(variant: str) -> str:
+def gated_insert(variant: str, number: int = 0) -> str:
+    if number:
+        return f"      +modifier:\n        $ai_scenario_focus_boost_variant_arc({number}, {variant})\n"
     return f"      +modifier:\n        $ai_scenario_focus_boost_variant({variant})\n"
 
 
-def after_insert(after: tuple[str, ...]) -> str:
+def boost_insert(number: int = 0) -> str:
+    # Arc-scoped form (multi-arc aggressors only): the boost holds only
+    # while the named arc is the live scenario. Number 0 keeps the legacy
+    # unscoped shape used for single-arc aggressors.
+    if number:
+        return f"      +modifier:\n        $ai_scenario_focus_boost_arc({number})\n"
+    return BOOST_INSERT
+
+
+def after_insert(after: tuple[str, ...], number: int = 0) -> str:
     lines = ["      +modifier:"]
     for fid in after:
         lines.append(f"        {GATE_MARKER}({fid})")
     lines += ["        factor(5)", "        is_live_scenario_aggressor()"]
+    if number:
+        lines.append(f"        global.sandbox_scenario == {number}")
     return "\n".join(lines) + "\n"
 
 
@@ -340,7 +441,9 @@ def log_insert(focus_id: str) -> str:
 SUPPRESS_MARKER = "$ai_scenario_focus_suppress"
 
 
-def suppress_insert() -> str:
+def suppress_insert(number: int = 0) -> str:
+    if number:
+        return f"      +modifier:\n        $ai_scenario_focus_suppress_arc({number})\n"
     return "      +modifier:\n        $ai_scenario_focus_suppress()\n"
 
 
@@ -416,8 +519,324 @@ def boost_set(keys: list[str], prereq: dict[str, set[str]], excl: set[tuple[str,
     return need
 
 
-def graph_path_for(mod_dir: Path, aggressor: str) -> Path:
-    stem = GRAPH_ALIASES.get(aggressor, aggressor.lower())
+Tree = dict[str, tuple[list[list[str]], list[str], list[str]]]
+
+TREE_OPEN_RE = re.compile(r"(?<![A-Za-z_])(?:shared_focus|joint_focus|focus)\s*=\s*\{")
+TREE_ID_RE = re.compile(r"^\s*id\s*=\s*([^\s{}]+)", re.M)
+TREE_PREREQ_RE = re.compile(r"(?<![A-Za-z_])prerequisite\s*=\s*\{([^}]*)\}")
+TREE_MUTEX_RE = re.compile(r"(?<![A-Za-z_])mutually_exclusive\s*=\s*\{([^}]*)\}")
+TREE_REF_RE = re.compile(r"(?<![A-Za-z_])focus\s*=\s*([^\s{}]+)")
+# Strings first, so a `#` inside a quoted log line is not read as a comment.
+TREE_NOISE_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|#[^\n]*')
+TREE_TOKEN_RE = re.compile(r'""|[{}]|[<>=]=?|[^\s{}<>=]+')
+# Blocks that only group their children, so a condition inside them still holds.
+TREE_WRAPPERS = frozenset({"AND", "CUSTOM_TRIGGER_TOOLTIP", "HIDDEN_TRIGGER"})
+
+
+def tree_path_for(mod_dir: Path, aggressor: str, stem: str | None = None) -> Path:
+    stem = stem or GRAPH_ALIASES.get(aggressor, aggressor.lower())
+    return mod_dir / "common" / "national_focus" / f"{stem}.txt"
+
+
+def _parse_items(tokens: list[str], i: int = 0) -> tuple[list[tuple], int]:
+    """Clausewitz tokens up to the closing brace, as (key, value) pairs; a
+    value is a nested list, a word, or None."""
+    items: list[tuple] = []
+    while i < len(tokens) and tokens[i] != "}":
+        key, value = tokens[i], None
+        i += 1
+        if key == "{":
+            key, i = "", i - 1
+        elif i < len(tokens) and tokens[i][0] in "<>=":
+            i += 1
+        else:
+            items.append((key, None))
+            continue
+        if i < len(tokens) and tokens[i] == "{":
+            value, i = _parse_items(tokens, i + 1)
+        elif i < len(tokens):
+            value = tokens[i]
+        i += 1
+        items.append((key, value))
+    return items, i
+
+
+def _excluded_focuses(items: list[tuple], negated: bool = False) -> list[str]:
+    """Focuses an `available` block certainly rules out once they are completed:
+    `has_completed_focus` under NOT, or under NOT = { OR = ... }. Every child of
+    a NOT is ruled out on its own; anything under OR, `if` or another scope is
+    conditional and is left alone."""
+    found: list[str] = []
+    for key, value in items:
+        upper = key.upper()
+        if negated and key == "has_completed_focus" and isinstance(value, str):
+            found.append(value)
+        if not isinstance(value, list):
+            continue
+        if not negated:
+            if upper == "NOT":
+                found += _excluded_focuses(value, True)
+            elif upper in TREE_WRAPPERS:
+                found += _excluded_focuses(value)
+        elif upper == "OR":
+            found += _excluded_focuses(value, True)
+        elif upper in TREE_WRAPPERS and len([k for k, _v in value if k != "tooltip"]) == 1:
+            found += _excluded_focuses(value, True)
+    return found
+
+
+def load_tree(tree_path: Path) -> Tree:
+    """Focus -> (prerequisite blocks, mutually exclusive focuses, focuses its
+    `available` rules out).
+
+    Read from the compiled tree, not the Mermaid graph: the graph merges every
+    `prerequisite` block into one edge set, and the closed path test needs the
+    difference between AND (separate blocks) and OR (one block). Mutual
+    exclusion is made symmetric; an `available` exclusion stays one-way.
+    """
+    text = tree_path.read_text(encoding="utf-8-sig", errors="replace")
+    text = TREE_NOISE_RE.sub(lambda m: '""' if m.group(0).startswith('"') else "", text)
+    tree: Tree = {}
+    for match in TREE_OPEN_RE.finditer(text):
+        depth, end = 0, len(text)
+        for i in range(match.end() - 1, len(text)):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    end = i
+                    break
+        block = text[match.end():end]
+        ident = TREE_ID_RE.search(block)
+        if not ident:
+            continue
+        groups = [TREE_REF_RE.findall(g) for g in TREE_PREREQ_RE.findall(block)]
+        mutex = [f for g in TREE_MUTEX_RE.findall(block) for f in TREE_REF_RE.findall(g)]
+        items, _end = _parse_items(TREE_TOKEN_RE.findall(block))
+        ruled_out = [f for key, value in items if key == "available" and isinstance(value, list)
+                     for f in _excluded_focuses(value)]
+        excluded = [f for f in dict.fromkeys(ruled_out) if f not in mutex]
+        tree[ident.group(1)] = ([g for g in groups if g], mutex, excluded)
+    for focus, (_groups, mutex, _excluded) in list(tree.items()):
+        for other in mutex:
+            if other in tree and focus not in tree[other][1]:
+                tree[other][1].append(focus)
+    return tree
+
+
+def _minimal(sets: set[frozenset[str]]) -> list[frozenset[str]]:
+    out: list[frozenset[str]] = []
+    for candidate in sorted(sets, key=lambda c: (len(c), sorted(c))):
+        if not any(kept <= candidate for kept in out):
+            out.append(candidate)
+    return out
+
+
+def focus_closers(tree: Tree, exclusions: bool = False) -> dict[str, list[frozenset[str]]]:
+    """Per focus, every minimal set of taken focuses that closes it.
+
+    With `exclusions`, a focus is also closed by the focuses its `available`
+    rules out. Such a member is written `X!F`: X is taken and F, the focus
+    carrying the condition, is not completed yet. It is one-way, so the
+    contradiction check asks without it.
+
+    A focus is closed by a taken focus it is mutually exclusive with, or when
+    all alternatives of one of its prerequisite blocks are closed. An OR block
+    therefore needs the union of one closing set per alternative, so the result
+    can hold sets of several focuses. An alternative outside this tree never
+    closes.
+    """
+    closers: dict[str, list[frozenset[str]]] = {
+        f: _minimal({frozenset([m]) for m in mutex}
+                    | ({frozenset([f"{x}!{f}"]) for x in excluded} if exclusions else set()))
+        for f, (_g, mutex, excluded) in tree.items()
+    }
+    changed = True
+    while changed:
+        changed = False
+        for focus, (groups, _mutex, _excluded) in tree.items():
+            found = set(closers[focus])
+            for group in groups:
+                combined = [frozenset()]
+                for alt in group:
+                    combined = _minimal({a | b for a in combined for b in closers.get(alt, [])})
+                    if not combined:
+                        break
+                found.update(combined)
+            minimal = _minimal(found)
+            if minimal != closers[focus]:
+                closers[focus] = minimal
+                changed = True
+    return closers
+
+
+def closing_sets(tree: Tree, keys: list[str]) -> list[frozenset[str]]:
+    """Every minimal set of taken focuses that closes one of the key focuses."""
+    closers = focus_closers(tree, exclusions=True)
+    return _minimal({c for key in keys for c in closers.get(key, [])})
+
+
+def legal_choice(tree: Tree, closers: dict[str, list[frozenset[str]]], wanted: list[str]) -> bool:
+    """Whether one game can hold every wanted focus: a set closed under
+    prerequisites with no two mutually exclusive focuses. Exact, by
+    backtracking over the OR blocks. Focuses outside the tree are free."""
+
+    def excluded(focus: str, chosen: frozenset[str]) -> bool:
+        return any(c <= chosen for c in closers.get(focus, []))
+
+    def blocks_of(focus: str) -> list[list[str]]:
+        return [g for g in tree[focus][0] if all(a in tree for a in g)]
+
+    def solve(chosen: frozenset[str], blocks: list[list[str]]) -> bool:
+        blocks = [b for b in blocks if not any(a in chosen for a in b)]
+        if not blocks:
+            return True
+        options = min(([a for a in b if not excluded(a, chosen)] for b in blocks), key=len)
+        return any(solve(chosen | {a}, blocks + blocks_of(a)) for a in options)
+
+    chosen: frozenset[str] = frozenset()
+    blocks: list[list[str]] = []
+    for focus in wanted:
+        if focus not in tree or focus in chosen:
+            continue
+        if excluded(focus, chosen):
+            return False
+        chosen |= {focus}
+        blocks += blocks_of(focus)
+    return solve(chosen, blocks)
+
+
+def path_contradictions(specs: list[tuple[str, dict]], trees: dict[str, Tree]) -> list[str]:
+    """A variant whose key focuses no game can hold together can never finish
+    its path, so its peak always waits for the fallback."""
+    errors: list[str] = []
+    closers = {agg: focus_closers(tree) for agg, tree in trees.items()}
+    for name, data in specs:
+        agg = data["aggressor"]
+        for variant in sorted(variant_keys(data)):
+            keys = [f for variants, focuses, _after in path_entries(data) if variant in variants
+                    for f in focuses]
+            for end in range(1, len(keys) + 1):
+                if not legal_choice(trees[agg], closers[agg], keys[:end]):
+                    errors.append(f"{name}: contradictory path in variant {variant}: "
+                                  f"{keys[end - 1]} cannot be taken together with the focuses before it")
+                    break
+    return errors
+
+
+def arc_closing_sets(data: dict, tree: Tree) -> list[frozenset[str]]:
+    """Closing sets of one arc. The paths of every variant count: the variant
+    is rolled after the arc is drawn, as with the war filter (issue 04)."""
+    keys = [f for _variants, focuses, _after in path_entries(data) for f in focuses]
+    return closing_sets(tree, keys)
+
+
+def path_gate_name(key: str) -> str:
+    return f"sandbox_{key}_path_closed"
+
+
+def _taken(focus: str, pad: str) -> list[str]:
+    """A focus the aggressor has completed or is working on."""
+    return [
+        f"{pad}has_completed_focus({focus})",
+        f"{pad}raw focus_progress: {{",
+        f"{pad}  focus = {focus}",
+        f"{pad}  progress > 0",
+        f"{pad}}}",
+    ]
+
+
+def grant_of(data: dict) -> tuple[list[str], str] | None:
+    """(country flags, focus that keeps them) from the spec's `[grant]` table.
+
+    The director sets the flags on the aggressor when it picks the arc, for a
+    path focus whose `available` needs a flag the arc cannot earn by itself.
+    A derail takes them back unless the keeping focus is completed or in
+    progress.
+    """
+    grant = data.get("grant")
+    if not isinstance(grant, dict) or not isinstance(data.get("number"), int):
+        return None
+    return list(grant["flags"]), grant["keep_if_started"]
+
+
+def granted_marker(flag: str) -> str:
+    """Set beside a granted flag, so a derail never clears an earned one."""
+    return f"sandbox_granted_{flag}"
+
+
+def grant_kept_name(key: str) -> str:
+    return f"sandbox_{key}_grant_kept"
+
+
+def render_grant_release(specs: list[tuple[str, dict]]) -> list[str]:
+    """`gen_scenario_release_grants()`; emitted only when a spec has a grant.
+    The hand tick calls it when the derail check parks the arc."""
+    arms: list[str] = []
+    for _name, data in sorted(specs, key=lambda nd: (nd[1].get("number") or 0, nd[0])):
+        grant = grant_of(data)
+        if grant is None:
+            continue
+        flags, agg = grant[0], data["aggressor"]
+        arms += [
+            f"  if global.sandbox_scenario == {data['number']} and country_exists({agg}):",
+            f"    {agg}:",
+        ]
+        for flag in flags:
+            arms += [
+                f"      if has_country_flag({granted_marker(flag)}) and not {grant_kept_name(data['key'])}():",
+                f"        clr_country_flag({flag})",
+                f"        clr_country_flag({granted_marker(flag)})",
+            ]
+    return [f"{RELEASE_FUNC}():"] + arms if arms else []
+
+
+def _closed_by(member: str, pad: str) -> list[str]:
+    """Trigger lines of one member of a closing set, as one condition."""
+    taken, _, unless = member.partition("!")
+    if not unless:
+        return [f"{pad}OR:", *_taken(taken, pad + "  ")]
+    return [f"{pad}AND:", f"{pad}  OR:", *_taken(taken, pad + "    "),
+            f"{pad}  not has_completed_focus({unless})"]
+
+
+def render_path_triggers(specs: list[tuple[str, dict]], trees: dict[str, Tree]) -> str:
+    """Generated scripted triggers, evaluated in the aggressor's scope."""
+    out = [
+        "# Generated from docs/scenarios/*.toml and the focus trees by",
+        "# core/tools/build_scenario_catalog.py - do not edit by hand.",
+        "",
+    ]
+    for _name, data in sorted(specs, key=lambda nd: (nd[1].get("number") or 0, nd[0])):
+        key = data.get("key")
+        if not isinstance(data.get("number"), int) or not isinstance(key, str):
+            continue
+        grant = grant_of(data)
+        if grant is not None:
+            out.append(f"{grant_kept_name(key)}():")
+            out.append("  OR:")
+            out.extend(_taken(grant[1], "    "))
+            out.append("")
+        sets = arc_closing_sets(data, trees[data["aggressor"]])
+        if sets:
+            out.append(f"{path_gate_name(key)}():")
+            out.append("  OR:")
+            for closing in sets:
+                if len(closing) == 1:
+                    member = next(iter(closing))
+                    # a plain fork joins the outer OR without a wrapper
+                    out.extend(_closed_by(member, "    ") if "!" in member else _taken(member, "    "))
+                    continue
+                out.append("    AND:")
+                for member in sorted(closing):
+                    out.extend(_closed_by(member, "      "))
+            out.append("")
+    return "\n".join(out).rstrip() + "\n"
+
+
+def graph_path_for(mod_dir: Path, aggressor: str, stem: str | None = None) -> Path:
+    stem = stem or GRAPH_ALIASES.get(aggressor, aggressor.lower())
     return mod_dir / "docs" / "gdd" / "National Focuses" / f"{stem}.md"
 
 
@@ -556,7 +975,7 @@ def render_catalog(specs: list[tuple[str, dict]], graphs: dict[str, tuple[dict, 
     ]
     for agg in ordered_aggs:
         arcs = by_agg[agg]
-        stem = GRAPH_ALIASES.get(agg, agg.lower())
+        stem = stem_for(agg, arcs[0][1] if arcs else None)
         country = COUNTRY_NAMES.get(agg, stem.capitalize())
         out.append(f"## {country}")
         out.append("")
@@ -596,38 +1015,47 @@ def split_include_blocks(text: str) -> list[tuple[str, int, int]]:
     return spans
 
 
-def required_inserts(gate: tuple[frozenset | None, tuple[str, ...]]) -> list[str]:
-    """Canonical splice lines for one focus: plain when shared, one gated
-    modifier per variant in the set, or a completion-gated modifier."""
-    variant, after = gate
-    if after:
-        return [after_insert(after)]
-    if variant is None:
-        return [BOOST_INSERT]
-    return [gated_insert(v) for v in sorted(variant)]
+def required_inserts(gates: list[tuple[int, frozenset | None, tuple[str, ...]]]) -> list[str]:
+    """Canonical splice lines for one focus: one insert set per owning arc
+    (plain when shared, one gated modifier per variant in the set, or a
+    completion-gated modifier). Arc number 0 is the legacy unscoped form
+    for single-arc aggressors; multi-arc aggressors carry real numbers."""
+    out: list[str] = []
+    for number, variant, after in gates:
+        if after:
+            out.append(after_insert(after, number))
+        elif variant is None:
+            out.append(boost_insert(number))
+        else:
+            out.extend(gated_insert(v, number) for v in sorted(variant))
+    return out
 
 
 CANONICAL_RE = re.compile(
     r"      \+modifier:\n(?:"
-    r"        \$ai_scenario_focus_boost(?:_variant)?\([^)\n]*\)"
+    r"        \$ai_scenario_focus_boost(?:_variant_arc|_arc|_variant)?\([^)\n]*\)"
     r"|"
-    r"(?:        \$ai_scenario_focus_gate_after\([^)\n]*\)\n)+        factor\(5\)\n        is_live_scenario_aggressor\(\)"
+    r"(?:        \$ai_scenario_focus_gate_after\([^)\n]*\)\n)+        factor\(5\)\n        is_live_scenario_aggressor\(\)(?:\n        global\.sandbox_scenario == \d+)?"
     r")\n"
 )
 FOCUS_LOG_RE = re.compile(r"    \+completion_reward:\n      \$sandbox_log_sc_focus\([^)\n]*\)\n")
-SUPPRESS_RE = re.compile(r"      \+modifier:\n        \$ai_scenario_focus_suppress\(\)\n")
+SUPPRESS_RE = re.compile(r"      \+modifier:\n        \$ai_scenario_focus_suppress(?:_arc)?\([^)\n]*\)\n")
 
 
-def boost_shape_label(gate: tuple[frozenset | None, tuple[str, ...]]) -> str:
-    variant, after = gate
-    if after:
-        return f"after {sorted(after)}"
-    if variant is None:
-        return "plain"
-    return f"gated {sorted(variant)}"
+def boost_shape_label(gates: list[tuple[int, frozenset | None, tuple[str, ...]]]) -> str:
+    parts: list[str] = []
+    for number, variant, after in gates:
+        if after:
+            base = f"after {sorted(after)}"
+        elif variant is None:
+            base = "plain"
+        else:
+            base = f"gated {sorted(variant)}"
+        parts.append(f"arc {number} {base}" if number else base)
+    return ", ".join(parts)
 
 
-def check_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tuple[str, ...]]], suppressed: set[str]) -> tuple[set[str], set[str], list[str]]:
+def check_splice_file(path: Path, expected: dict[str, list[tuple[int, frozenset | None, tuple[str, ...]]]], suppressed: dict[str, list[int]]) -> tuple[set[str], set[str], list[str]]:
     """Return (missing, unexpected, errors) for one .include file.
 
     Three owned splices: the boost modifier, the sc_focus completion_reward
@@ -661,16 +1089,20 @@ def check_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tu
                 errors.append(f"{path.name}: {fid!r} lacks the {want} boost; run build")
         if log_insert(fid) not in block:
             errors.append(f"{path.name}: {fid!r} lacks the sc_focus log; run build")
-        if SUPPRESS_MARKER in block:
-            errors.append(f"{path.name}: {fid!r} is both boosted and suppressed; run build")
+    # Suppress and boost coexist only across arcs (multi-arc aggressors):
+    # scoped inserts each hold under their own arc, so a focus boosted by
+    # one arc and suppressed by another is the expected shape there. A
+    # suppressed-only focus still carrying a boost is drift.
     for fid in sorted(suppressed):
         if fid not in spans:
             errors.append(f"{path.name}: suppressed focus {fid!r} not found")
             continue
         block = text[spans[fid][0]:spans[fid][1]]
-        if suppress_insert() not in block:
-            errors.append(f"{path.name}: {fid!r} lacks the suppress modifier; run build")
-        if BOOST_MARKER in block or GATE_MARKER in block or FOCUS_LOG_MARKER in block:
+        for arc_no in suppressed[fid]:
+            if suppress_insert(arc_no) not in block:
+                errors.append(f"{path.name}: {fid!r} lacks the suppress modifier; run build")
+        if fid not in expected and (
+                BOOST_MARKER in block or GATE_MARKER in block or FOCUS_LOG_MARKER in block):
             errors.append(f"{path.name}: suppressed focus {fid!r} is still boosted; run build")
     for fid in sorted(boosted | logged | suppressed_present):
         if fid not in expected and fid not in suppressed:
@@ -686,7 +1118,7 @@ def check_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tu
     return set(expected) - boosted, unexpected, errors
 
 
-def apply_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tuple[str, ...]]], suppressed: set[str]) -> tuple[int, int, list[str]]:
+def apply_splice_file(path: Path, expected: dict[str, list[tuple[int, frozenset | None, tuple[str, ...]]]], suppressed: dict[str, list[int]]) -> tuple[int, int, list[str]]:
     """Converge one .include file to the expected boost + sc_focus + suppress plan.
 
     Returns (added, removed, errors). For a boosted focus the required boost
@@ -704,7 +1136,7 @@ def apply_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tu
     def spans() -> dict[str, tuple[int, int]]:
         return {fid: (s, e) for fid, s, e in split_include_blocks(text)}
 
-    for fid in sorted(set(expected) | suppressed):
+    for fid in sorted(set(expected) | set(suppressed)):
         if fid not in spans():
             errors.append(f"{path.name}: expected focus {fid!r} not found")
             continue
@@ -754,24 +1186,27 @@ def apply_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tu
                     removed += n1 + n2
                     start, end = spans()[fid]
                     block = text[start:end]
-        if fid in suppressed:
-            if suppress_insert() not in block:
-                pos = block.find(BOOST_ANCHOR + "\n")
-                if pos < 0:
-                    errors.append(f"{path.name}: no splice anchor in {fid!r}")
-                else:
-                    at = start + pos + len(BOOST_ANCHOR) + 1
-                    text = text[:at] + suppress_insert() + text[at:]
-                    added += 1
-                    start, end = spans()[fid]
-                    block = text[start:end]
-        elif SUPPRESS_MARKER in block:
-            new_block, n = SUPPRESS_RE.subn("", block)
-            if n == 0 or SUPPRESS_MARKER in new_block:
-                errors.append(f"{path.name}: non-canonical suppress in {fid!r}; remove by hand")
+        want_sup = {suppress_insert(a) for a in suppressed.get(fid, [])}
+        for ins in sorted(want_sup):
+            if ins in block:
+                continue
+            pos = block.find(BOOST_ANCHOR + "\n")
+            if pos < 0:
+                errors.append(f"{path.name}: no splice anchor in {fid!r}")
             else:
-                text = text[:start] + new_block + text[end:]
+                at = start + pos + len(BOOST_ANCHOR) + 1
+                text = text[:at] + ins + text[at:]
+                added += 1
+                start, end = spans()[fid]
+                block = text[start:end]
+        if SUPPRESS_MARKER in block:
+            for stale in sorted(set(SUPPRESS_RE.findall(block)) - want_sup):
+                text = text[:start] + block.replace(stale, "", 1) + text[spans()[fid][1]:]
                 removed += 1
+                start, end = spans()[fid]
+                block = text[start:end]
+            if SUPPRESS_MARKER in block and SUPPRESS_RE.search(block) is None:
+                errors.append(f"{path.name}: non-canonical suppress in {fid!r}; remove by hand")
     for _fid in [fid for fid, _s, _e in split_include_blocks(text)]:
         start, end = spans()[_fid]
         block = text[start:end]
@@ -791,8 +1226,8 @@ def apply_splice_file(path: Path, expected: dict[str, tuple[frozenset | None, tu
     return added, removed, errors
 
 
-def include_path_for(mod_dir: Path, aggressor: str) -> Path:
-    stem = GRAPH_ALIASES.get(aggressor, aggressor.lower())
+def include_path_for(mod_dir: Path, aggressor: str, stem: str | None = None) -> Path:
+    stem = stem or GRAPH_ALIASES.get(aggressor, aggressor.lower())
     return mod_dir / "common" / "national_focus" / f"{stem}.include"
 
 
@@ -1081,6 +1516,13 @@ def render_telemetry(number: int, aggressor: str, targets: dict[str, list[str]])
     return out
 
 
+def _capitulated(aggressor: str) -> str:
+    """The capitulated-aggressor test of both the derail and the pool gate, so
+    a drawn arc cannot derail on a test the draw did not make.
+    """
+    return f"{aggressor}->has_capitulated()"
+
+
 def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], gate: dict | None = None) -> list[str]:
     """Gone and capitulated derail arms for one arc, then the per-variant
     target arms. A hold gate (gate.hold_ideology) prepends the regime-hold
@@ -1097,7 +1539,7 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
         "    global.&sandbox_scenario_phase = 3",
         f"    $sandbox_log_sc(sc_derail, {gone})",
         f"    $sandbox_log_sc(sc_end, {gone})",
-        f"  elif {agg}->has_capitulated():",
+        f"  elif {_capitulated(agg)}:",
         "    global.&sandbox_scenario_phase = 3",
         f"    $sandbox_log_sc(sc_derail, {capitulated})",
         f"    $sandbox_log_sc(sc_end, {capitulated})",
@@ -1129,12 +1571,50 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
     return out
 
 
+def _unless_targets_dead(aggressor: str, key: str, targets: dict[str, list[str]], add: str) -> list[str]:
+    """Wrap the pool entry in the dead-target test, one count per variant.
+
+    Every variant is tested because the variant is rolled after the arc is
+    drawn. What counts as dead lives in sandbox_count_dead_target() (core
+    common/macros.hml), which the derail arms use too.
+    """
+    out = ["sandbox_variant_dead = 0"]
+    for variant in sorted(targets):
+        out.append("sandbox_dead_targets = 0")
+        out += [f"$sandbox_count_dead_target({aggressor}, {t})" for t in targets[variant]]
+        out += [f"if sandbox_dead_targets == {len(targets[variant])}:",
+                "  sandbox_variant_dead = 1"]
+    return out + [
+        "if sandbox_variant_dead == 1:",
+        f"  $sandbox_log_sc(sc_skip_targets, {key})",
+        "else:",
+        f"  {add}",
+    ]
+
+
 def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
-                targets: dict[str, list[str]] | None = None) -> list[str]:
+                targets: dict[str, list[str]] | None = None,
+                has_dlc: list[str] | None = None,
+                has_dlc_any: list[str] | None = None,
+                path_gate: bool = False,
+                skip_if: str | None = None) -> list[str]:
     """Pin branch, eligibility entry and pick log for one arc. Three small
     functions because the hand dispatcher hosts them at three positions.
 
-    Eligibility has two parts:
+    With `path_gate` set, an arc that passes the three parts below is still
+    skipped when its path is closed (CONTEXT.md, "Closed path"), and the skip
+    is logged as `sc_skip`. `skip_if` names a hand-written scripted trigger of
+    the spec that skips the arc the same way. Both tests sit inside the outer
+    `if` because they run in the aggressor's scope, which must exist.
+
+    An arc still in after that is skipped, and logged as `sc_skip_targets`,
+    when the target derail of any variant would fire at once. An arc already
+    out for another reason logs no such line.
+
+    A capitulated aggressor is skipped before both, and logged as
+    `sc_skip_capitulated`: the derail would fire on the next tick.
+
+    Eligibility has three parts:
 
     * the aggressor exists and is run by the AI - the director's levers all act
       on AI countries, so a human aggressor would be an arc nobody drives
@@ -1143,7 +1623,16 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
       variant of the arc (issue 04). Strict, not per variant: an arc that is
       already at war with one of its declared enemies has lost the ladder for
       that enemy, and the director would rather skip the arc than hand the
-      session a war it did not ignite.
+      session a war it did not ignite;
+    * every DLC in the spec's optional `has_dlc` list is owned (ADR-0014): a
+      DLC-gated arc is excluded from the pool when any required DLC is absent,
+      so each declared name chains onto the same `if` line as
+      `and has_dlc("<name>")`. Absence or an empty list leaves the condition
+      unchanged. The optional `has_dlc_any` list is the any-of counterpart
+      for trees vanilla unlocks under alternative DLCs: at least one listed
+      DLC must be owned, chained as
+      `(has_dlc("<a>") or has_dlc("<b>"))` on the same line (a single entry
+      needs no group).
 
     The war tests are chained with `and` on the `if` line rather than written as
     separate body lines. HSL compiles a body-level bare condition (including
@@ -1160,6 +1649,33 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
     gate = f"country_exists({aggressor}) and {aggressor}->is_ai(yes)"
     for target in seen:
         gate += f" and not {aggressor}->has_war_with({target})"
+    for dlc in has_dlc or []:
+        gate += f' and has_dlc("{dlc}")'
+    if has_dlc_any:
+        if len(has_dlc_any) == 1:
+            gate += f' and has_dlc("{has_dlc_any[0]}")'
+        else:
+            gate += " and (" + " or ".join(f'has_dlc("{d}")' for d in has_dlc_any) + ")"
+
+    add = [f"eligible[].add({number})"]
+    if targets:
+        add = _unless_targets_dead(aggressor, key, targets, add[0])
+    skips = [path_gate_name(key)] if path_gate else []
+    if skip_if:
+        skips.append(skip_if)
+    if skips:
+        add = [
+            f"if {' or '.join(f'{aggressor}->{t}()' for t in skips)}:",
+            f"  $sandbox_log_sc(sc_skip, {key})",
+            "else:",
+            *(f"  {line}" for line in add),
+        ]
+    add = [
+        f"if {_capitulated(aggressor)}:",
+        f"  $sandbox_log_sc(sc_skip_capitulated, {key})",
+        "else:",
+        *(f"  {line}" for line in add),
+    ]
 
     return [
         f"{names['pin']}():",
@@ -1169,7 +1685,7 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
         "",
         f"{names['eligible']}():",
         f"  if {gate}:",
-        f"    eligible[].add({number})",
+        *(f"    {line}" for line in add),
         "",
         f"{names['pick_log']}():",
         f"  if global.sandbox_scenario == {number}:",
@@ -1208,7 +1724,18 @@ def render_joiners(data: dict) -> list[str]:
     return out
 
 
-def render_gen_hsl(specs: list[tuple[str, dict]]) -> str:
+def civil_war_max_months(data: dict) -> int:
+    """Per-arc civil-war derail cap (ADR-0014): gate.civil_war_max_months
+    when declared (validated >= 12), else the default 12."""
+    gate = data.get("gate")
+    if isinstance(gate, dict):
+        v = gate.get("civil_war_max_months")
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 12:
+            return v
+    return 12
+
+
+def render_gen_hsl(specs: list[tuple[str, dict]], trees: dict[str, Tree] | None = None) -> str:
     """Generated mechanics sibling: per-arc functions derived from specs.
 
     Only specs with a number are emitted (a draft without a number cannot be
@@ -1237,7 +1764,16 @@ def render_gen_hsl(specs: list[tuple[str, dict]]) -> str:
                 out.append(f"    global.&sandbox_targets[].add({tgt})")
         out.append("")
         out.append(f"{names['seed']}():")
+        # Stamp the civil-war cap on every seed (declared or the 12-month
+        # default) so a repick never inherits the previous arc's value;
+        # the derail macro reads this global (ADR-0014).
+        out.append(f"  global.&sandbox_scenario_civil_war_max_months = {civil_war_max_months(data)}")
         out.append(f"  {agg}:")
+        grant = grant_of(data)
+        for flag in grant[0] if grant is not None else []:
+            out.append(f"    if not has_country_flag({flag}):")
+            out.append(f"      set_country_flag({flag})")
+            out.append(f"      set_country_flag({granted_marker(flag)})")
         out.append("    sandbox_seed_from_targets()")
         out.append("")
         ladder = data.get("ladder") or {}
@@ -1263,11 +1799,15 @@ def render_gen_hsl(specs: list[tuple[str, dict]]) -> str:
         out.append("")
         key = data.get("key", None)
         if isinstance(key, str):
-            out.extend(render_pick(names, number, agg, key, data.get("targets")))
+            out.extend(render_pick(names, number, agg, key, data.get("targets"),
+                                   data.get("has_dlc"), data.get("has_dlc_any"),
+                                   bool(trees and arc_closing_sets(data, trees[agg])),
+                                   data.get("skip_if")))
             out.append("")
             if isinstance(data.get("joiners"), dict) and data["joiners"].get("invite_event"):
                 out.extend(render_joiners(data))
                 out.append("")
+    out.extend(render_grant_release(specs))
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -1279,9 +1819,10 @@ def stale_graph_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str
         for _, data in specs:
             agg = data["aggressor"]
             newest[agg] = max(newest.get(agg, 0.0), mtime)
+    stems = tree_stems(specs)
     errors = []
     for agg in sorted(newest):
-        graph = graph_path_for(mod_dir, agg)
+        graph = graph_path_for(mod_dir, agg, stems.get(agg))
         if graph.is_file() and graph.stat().st_mtime < newest[agg]:
             errors.append(
                 f"stale focus graph for {agg}: export focus graphs first "
@@ -1298,8 +1839,22 @@ def is_wired(data: dict) -> bool:
     return isinstance(n, int) and not isinstance(n, bool)
 
 
-def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[str, dict[str, tuple[frozenset | None, tuple[str, ...]]]], list[str]]:
-    """Aggressor -> boost plan (focus -> (variant gate, after gate))."""
+def multi_arc_aggressors(specs: list[tuple[str, dict]]) -> set[str]:
+    """Aggressors carrying more than one wired arc. Their splices are
+    arc-scoped so the arcs never cross-talk (ADR-0014 multi-arc pool)."""
+    nums: dict[str, set[int]] = {}
+    for _, data in specs:
+        if is_wired(data):
+            nums.setdefault(data["aggressor"], set()).add(data["number"])
+    return {agg for agg, ns in nums.items() if len(ns) > 1}
+
+
+def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[str, dict[str, list[tuple[int, frozenset | None, tuple[str, ...]]]]], list[str]]:
+    """Aggressor -> focus -> [(arc number, variant gate, after gate)].
+
+    Arc number 0 is the legacy unscoped entry for single-arc aggressors;
+    multi-arc aggressors carry real numbers and the splicer emits the
+    arc-scoped macro forms."""
     errors: list[str] = []
     graphs: dict[str, tuple[dict, set]] = {}
     for _, data in specs:
@@ -1307,12 +1862,13 @@ def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[
             continue
         agg = data["aggressor"]
         if agg not in graphs:
-            graph = graph_path_for(mod_dir, agg)
+            graph = graph_path_for(mod_dir, agg, stem_for(agg, data))
             if not graph.is_file():
                 errors.append(f"no focus graph for aggressor {agg}")
                 continue
             graphs[agg] = load_graph(graph)
-    out: dict[str, dict[str, tuple[frozenset | None, tuple[str, ...]]]] = {}
+    multi = multi_arc_aggressors(specs)
+    out: dict[str, dict[str, list[tuple[int, frozenset | None, tuple[str, ...]]]]] = {}
     for _, data in specs:
         if not is_wired(data):
             continue
@@ -1322,45 +1878,59 @@ def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[
         prereq, excl = graphs[agg]
         plan, plan_errors = boost_plan(data, prereq, excl)
         errors.extend(plan_errors)
+        number = data["number"] if agg in multi else 0
         merged = out.setdefault(agg, {})
-        for fid, gate in plan.items():
-            if fid not in merged:
-                merged[fid] = gate
-                continue
-            pv, pa = merged[fid]
-            gv, ga = gate
-            variant = None if pv is None or gv is None else pv | gv
-            if not pa or not ga:
-                after: tuple[str, ...] = ()
-            elif pa == ga:
-                after = pa
-            else:
-                errors.append(f"{agg}: conflicting after gates on {fid!r}: {sorted(pa)} vs {sorted(ga)}")
-                after = ()
-            merged[fid] = (variant, after)
-    # A suppressed focus is never boosted: suppressing an OR alternative is
-    # legal because the path reaches its goal through the other branch. The
-    # closure is author-trusted; suppressing a path's key focus is still
-    # rejected by validate_spec.
-    for agg, sup in expected_suppress(specs).items():
+        for fid, (variant, after) in plan.items():
+            merged.setdefault(fid, []).append((number, variant, after))
+    for merged in out.values():
+        for entries in merged.values():
+            entries.sort(key=lambda e: e[0])
+    # A focus suppressed by an arc is never boosted by that same arc:
+    # suppressing an OR alternative is legal because the path reaches its
+    # goal through the other branch. The closure is author-trusted;
+    # suppressing a path's key focus is still rejected by validate_spec.
+    # Cross-arc suppress/boost pairs survive as scoped entries on both
+    # sides (multi-arc aggressors only).
+    for agg, supmap in expected_suppress(specs).items():
         merged = out.get(agg)
         if not merged:
             continue
-        for fid in sup:
-            merged.pop(fid, None)
+        for fid, arcs in supmap.items():
+            entries = merged.get(fid)
+            if not entries:
+                continue
+            kept = [e for e in entries if e[0] not in arcs]
+            if kept:
+                merged[fid] = kept
+            else:
+                del merged[fid]
     return out, errors
 
 
-def expected_suppress(specs: list[tuple[str, dict]]) -> dict[str, set[str]]:
-    """Aggressor -> focus ids whose AI pick is closed for the arc (issue 33)."""
-    out: dict[str, set[str]] = {}
+def expected_suppress(specs: list[tuple[str, dict]]) -> dict[str, dict[str, list[int]]]:
+    """Aggressor -> focus id -> owning arc numbers whose AI pick it closes
+    (issue 33). Number 0 is the legacy unscoped form for single-arc
+    aggressors; multi-arc aggressors carry real arc numbers."""
+    multi = multi_arc_aggressors(specs)
+    out: dict[str, dict[str, list[int]]] = {}
     for _, data in specs:
         if not is_wired(data):
             continue
+        agg = data["aggressor"]
         sup = data.get("suppress", [])
         if not isinstance(sup, list):
             continue
-        out.setdefault(data["aggressor"], set()).update(s for s in sup if isinstance(s, str))
+        number = data["number"] if agg in multi else 0
+        per_focus = out.setdefault(agg, {})
+        for fid in sup:
+            if not isinstance(fid, str):
+                continue
+            arcs = per_focus.setdefault(fid, [])
+            if number not in arcs:
+                arcs.append(number)
+    for per_focus in out.values():
+        for arcs in per_focus.values():
+            arcs.sort()
     return out
 
 
@@ -1407,6 +1977,63 @@ def coverage(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
     return errors
 
 
+OFFER_RE = re.compile(r"\beligible\[\]\.add\((\d+)\)")
+
+
+def offer_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
+    """A hand-written `eligible[].add(N)` must name a numbered spec.
+
+    Without one the arc has no generated targets, ladder or derail, so drawing
+    it parks the director for the rest of the session.
+    """
+    hsl_path = mod_dir / SCENARIO_HSL_REL
+    if not hsl_path.is_file():
+        return []  # coverage() reports the missing catalog
+    numbers = {d["number"] for _, d in specs if is_wired(d)}
+    lines = hsl_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    return [f"{SCENARIO_HSL_REL.as_posix()}:{lineno}: offers arc {num}, which no spec with a number declares"
+            for lineno, line in enumerate(lines, 1)
+            for num in OFFER_RE.findall(line.split("#", 1)[0])
+            if int(num) not in numbers]
+
+
+def load_trees(mod_dir: Path, specs: list[tuple[str, dict]],
+               stems: dict[str, str]) -> tuple[dict[str, Tree], list[str]]:
+    """Compiled focus tree per aggressor."""
+    trees: dict[str, Tree] = {}
+    errors: list[str] = []
+    for agg in sorted({d["aggressor"] for _, d in specs}):
+        path = tree_path_for(mod_dir, agg, stems.get(agg))
+        if not path.is_file():
+            errors.append(f"no compiled focus tree for aggressor {agg} ({path.name}); compile the mod first")
+            continue
+        trees[agg] = load_tree(path)
+    return trees, errors
+
+
+def skip_trigger_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
+    """A spec's `skip_if` must name a scripted trigger of the mod: the compiler
+    would not notice a missing one."""
+    wanted = [(name, data["skip_if"]) for name, data in specs if isinstance(data.get("skip_if"), str)]
+    if not wanted:
+        return []
+    text = "\n".join(p.read_text(encoding="utf-8", errors="replace")
+                     for p in sorted((mod_dir / "common" / "scripted_triggers").glob("*.hsl")))
+    return [f"{name}: skip_if trigger {trigger!r} is not defined in common/scripted_triggers"
+            for name, trigger in wanted if not re.search(rf"^{re.escape(trigger)}:", text, re.M)]
+
+
+def release_hook_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
+    """A granted flag is only taken back if the hand catalog calls the hook."""
+    if not render_grant_release(specs):
+        return []
+    hand = mod_dir / SCENARIO_HSL_REL
+    text = hand.read_text(encoding="utf-8", errors="replace") if hand.is_file() else ""
+    if f"{RELEASE_FUNC}()" in text:
+        return []
+    return [f"{SCENARIO_HSL_REL.as_posix()}: a spec has a grant but {RELEASE_FUNC}() is never called"]
+
+
 def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]:
     specs, errors = load_all_specs(mod_dir)
     if errors:
@@ -1418,11 +2045,22 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     errors.extend(stale_graph_errors(mod_dir, specs))
     if errors:
         return count, errors
-    graphs = {agg: load_graph(graph_path_for(mod_dir, agg)) for agg in {d["aggressor"] for _, d in specs}}
+    stems = tree_stems(specs)
+    graphs = {agg: load_graph(graph_path_for(mod_dir, agg, stems.get(agg))) for agg in {d["aggressor"] for _, d in specs}}
+    trees, terrs = load_trees(mod_dir, specs, stems)
+    errors.extend(terrs)
+    if errors:
+        return count, errors
+    errors.extend(path_contradictions(specs, trees))
+    if errors:
+        return count, errors
     catalog = render_catalog(specs, graphs)
     (mod_dir / CATALOG_REL).write_text(catalog, encoding="utf-8")
-    gen_text = render_gen_hsl(specs)
+    gen_text = render_gen_hsl(specs, trees)
     (mod_dir / GEN_HSL_REL).write_text(gen_text, encoding="utf-8")
+    triggers_path = mod_dir / PATH_TRIGGERS_REL
+    triggers_path.parent.mkdir(parents=True, exist_ok=True)
+    triggers_path.write_text(render_path_triggers(specs, trees), encoding="utf-8")
     restraint_text = render_restraint_hsl(specs)
     restraint_path = mod_dir / RESTRAINT_HSL_REL
     restraint_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1432,17 +2070,18 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     suppressed = expected_suppress(specs)
     if errors:
         return count, errors
-    cov_errs = coverage(mod_dir, specs)
+    cov_errs = (coverage(mod_dir, specs) + offer_errors(mod_dir, specs)
+                + release_hook_errors(mod_dir, specs) + skip_trigger_errors(mod_dir, specs))
     errors.extend(cov_errs)
     if errors:
         return count, errors
     changed = 0
     for agg in sorted(set(expected) | set(suppressed) | spec_aggressors(specs)):
-        inc = include_path_for(mod_dir, agg)
+        inc = include_path_for(mod_dir, agg, stems.get(agg))
         if not inc.is_file():
             errors.append(f"no include file for aggressor {agg} ({inc.name})")
             continue
-        added, removed, serrs = apply_splice_file(inc, expected.get(agg, {}), suppressed.get(agg, set()))
+        added, removed, serrs = apply_splice_file(inc, expected.get(agg, {}), suppressed.get(agg, {}))
         errors.extend(serrs)
         changed += added + removed
     return count, errors
@@ -1456,7 +2095,15 @@ def validate_against(specs: list[tuple[str, dict]], mod_dir: Path, vanilla_root:
     errors: list[str] = []
     seen_ids: dict[str, str] = {}
     seen_numbers: dict[int, str] = {}
+    seen_trees: dict[str, str] = {}
     for name, data in specs:
+        agg = data.get("aggressor")
+        if isinstance(agg, str):
+            stem = stem_for(agg, data)
+            if agg in seen_trees and seen_trees[agg] != stem:
+                errors.append(f"{name}: tree {stem!r} conflicts with {seen_trees[agg]!r} already used for {agg} (one tree stem per aggressor per mod)")
+            else:
+                seen_trees[agg] = stem
         if isinstance(data.get("id"), str):
             if data["id"] in seen_ids:
                 errors.append(f"{name}: duplicate spec id {data['id']!r} (also in {seen_ids[data['id']]})")
@@ -1483,14 +2130,26 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     errors.extend(stale_graph_errors(mod_dir, specs))
     if errors:
         return count, errors
-    graphs = {agg: load_graph(graph_path_for(mod_dir, agg)) for agg in {d["aggressor"] for _, d in specs}}
+    stems = tree_stems(specs)
+    graphs = {agg: load_graph(graph_path_for(mod_dir, agg, stems.get(agg))) for agg in {d["aggressor"] for _, d in specs}}
     want_catalog = render_catalog(specs, graphs)
     have_path = mod_dir / CATALOG_REL
     if not have_path.is_file():
         errors.append(f"missing generated catalog ({CATALOG_REL.as_posix()}); run build")
     elif have_path.read_text(encoding="utf-8") != want_catalog:
         errors.append(f"stale generated catalog ({CATALOG_REL.as_posix()}); run build")
-    want_gen = render_gen_hsl(specs)
+    trees, terrs = load_trees(mod_dir, specs, stems)
+    errors.extend(terrs)
+    if terrs:
+        return count, errors
+    errors.extend(path_contradictions(specs, trees))
+    want_triggers = render_path_triggers(specs, trees)
+    have_triggers = mod_dir / PATH_TRIGGERS_REL
+    if not have_triggers.is_file():
+        errors.append(f"missing generated path triggers ({PATH_TRIGGERS_REL.as_posix()}); run build")
+    elif have_triggers.read_text(encoding="utf-8") != want_triggers:
+        errors.append(f"stale generated path triggers ({PATH_TRIGGERS_REL.as_posix()}); run build")
+    want_gen = render_gen_hsl(specs, trees)
     have_gen = mod_dir / GEN_HSL_REL
     if not have_gen.is_file():
         errors.append(f"missing generated mechanics ({GEN_HSL_REL.as_posix()}); run build")
@@ -1506,12 +2165,15 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     errors.extend(gerrs)
     suppressed = expected_suppress(specs)
     errors.extend(coverage(mod_dir, specs))
+    errors.extend(offer_errors(mod_dir, specs))
+    errors.extend(release_hook_errors(mod_dir, specs))
+    errors.extend(skip_trigger_errors(mod_dir, specs))
     for agg in sorted(set(expected) | set(suppressed) | spec_aggressors(specs)):
-        inc = include_path_for(mod_dir, agg)
+        inc = include_path_for(mod_dir, agg, stems.get(agg))
         if not inc.is_file():
             errors.append(f"no include file for aggressor {agg} ({inc.name})")
             continue
-        missing, unexpected, serrs = check_splice_file(inc, expected.get(agg, {}), suppressed.get(agg, set()))
+        missing, unexpected, serrs = check_splice_file(inc, expected.get(agg, {}), suppressed.get(agg, {}))
         errors.extend(serrs)
         for fid in sorted(missing):
             errors.append(f"{inc.name}: missing boost on {fid!r}; run build")
