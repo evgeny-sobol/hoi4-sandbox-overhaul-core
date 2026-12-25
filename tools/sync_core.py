@@ -30,6 +30,9 @@ Core-owned paths inside each mod (authoritative copy lives here):
     common/opinion_modifiers/99_sandbox_opinion_modifiers.hsl
     common/scorers/country/99_sandbox_scorer.hsl
 
+Each mod also holds common/sandbox_state_lists.hml (the state ids of the owner
+lists, vanilla or Rt56). It has no core copy, so the sync never touches it.
+
 Per-mod authoring trees are never synced either:
   docs/scenarios/  (one TOML arc spec per arc per mod; see ADR-0002)
 
