@@ -120,6 +120,22 @@ def check_tag(tag: object, field: str, known: set[str] | None, errors: list[str]
         errors.append(f"{name}: {field} {tag!r} is not a known country tag")
 
 
+# The two forms of the arc hold (docs/gdd/Scenarios.md "Arc schema"). Either form
+# comes with HOLD_SHARED_KEYS; a gate never declares both.
+HOLD_SHARED_KEYS = ("hold_max_months", "hold_reason")
+HOLD_IDEOLOGY_KEYS = ("hold_ideology",)
+HOLD_SUPPORT_KEYS = ("hold_support", "hold_support_min", "hold_support_focus")
+SUPPORT_IDEOLOGIES = ("democratic", "communism", "fascism", "neutrality")
+
+
+def has_hold(gate: object) -> bool:
+    return isinstance(gate, dict) and ("hold_ideology" in gate or "hold_support" in gate)
+
+
+def hold_passed_name(key: str) -> str:
+    return f"sandbox_{key}_hold_passed"
+
+
 def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] | None) -> list[str]:
     errors: list[str] = []
 
@@ -233,13 +249,29 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
                     errors.append(f"{name}: gate.ideology must be a string")
                 if not isinstance(gate.get("at_phase"), str):
                     errors.append(f"{name}: gate.at_phase must be a string")
-            hold_keys = ("hold_ideology", "hold_max_months", "hold_reason")
-            hold_present = [k for k in hold_keys if k in gate]
-            if hold_present and len(hold_present) != len(hold_keys):
-                errors.append(f"{name}: gate hold fields come as a set {hold_keys}")
-            if "hold_ideology" in gate:
-                if not isinstance(gate.get("hold_ideology"), str):
-                    errors.append(f"{name}: gate.hold_ideology must be a string")
+            ideology_form = "hold_ideology" in gate
+            support_form = any(k in gate for k in HOLD_SUPPORT_KEYS)
+            hold_present = ideology_form or support_form or any(k in gate for k in HOLD_SHARED_KEYS)
+            if ideology_form and support_form:
+                errors.append(f"{name}: gate takes hold_ideology or the hold_support fields, not both")
+            elif hold_present:
+                hold_keys = (HOLD_SUPPORT_KEYS if support_form else HOLD_IDEOLOGY_KEYS) + HOLD_SHARED_KEYS
+                if any(k not in gate for k in hold_keys):
+                    errors.append(f"{name}: gate hold fields come as a set {hold_keys}")
+            if "hold_ideology" in gate and not isinstance(gate.get("hold_ideology"), str):
+                errors.append(f"{name}: gate.hold_ideology must be a string")
+            if support_form:
+                if gate.get("hold_support") not in SUPPORT_IDEOLOGIES:
+                    errors.append(f"{name}: gate.hold_support must be one of {SUPPORT_IDEOLOGIES}")
+                share = gate.get("hold_support_min")
+                if not isinstance(share, (int, float)) or isinstance(share, bool) or not 0 <= share <= 1:
+                    errors.append(f"{name}: gate.hold_support_min must be a number from 0 to 1")
+                focus = gate.get("hold_support_focus")
+                if not isinstance(focus, str) or not focus.strip():
+                    errors.append(f"{name}: gate.hold_support_focus must be a focus of the aggressor")
+                if not isinstance(data.get("key"), str):
+                    errors.append(f"{name}: a support hold requires the spec to have a key")
+            if ideology_form or support_form:
                 cap = gate.get("hold_max_months")
                 if not isinstance(cap, int) or isinstance(cap, bool) or cap < 1:
                     errors.append(f"{name}: gate.hold_max_months must be a positive integer")
@@ -328,7 +360,7 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
         if not isinstance(keep, str):
             errors.append(f"{name}: grant.keep_if_started must be a focus of the aggressor")
         gate = data.get("gate")
-        if isinstance(gate, dict) and "hold_ideology" in gate:
+        if has_hold(gate):
             # the hold derail parks the arc from the tick, past the release call
             errors.append(f"{name}: grant cannot be combined with a hold gate")
         if not isinstance(data.get("key"), str):
@@ -354,6 +386,10 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
             keep = grant.get("keep_if_started") if isinstance(grant, dict) else None
             if isinstance(keep, str) and keep not in graph_ids:
                 errors.append(f"{name}: grant.keep_if_started focus {keep!r} not in {graph_path.name}")
+            gate = data.get("gate")
+            passed = gate.get("hold_support_focus") if isinstance(gate, dict) else None
+            if isinstance(passed, str) and passed not in graph_ids:
+                errors.append(f"{name}: gate.hold_support_focus {passed!r} not in {graph_path.name}")
 
     skip_if = data.get("skip_if", None)
     if skip_if is not None:
@@ -812,6 +848,15 @@ def render_path_triggers(specs: list[tuple[str, dict]], trees: dict[str, Tree]) 
         key = data.get("key")
         if not isinstance(data.get("number"), int) or not isinstance(key, str):
             continue
+        gate = data.get("gate")
+        if isinstance(gate, dict) and "hold_support" in gate:
+            # raw: the comparison is the one the focus writes in `available`
+            share = f"{gate['hold_support_min']:.3f}".rstrip("0").rstrip(".")
+            out.append(f"{hold_passed_name(key)}():")
+            out.append("  OR:")
+            out.append(f"    has_completed_focus({gate['hold_support_focus']})")
+            out.append(f"    raw {gate['hold_support']} > {share}")
+            out.append("")
         grant = grant_of(data)
         if grant is not None:
             out.append(f"{grant_kept_name(key)}():")
@@ -1523,14 +1568,21 @@ def _capitulated(aggressor: str) -> str:
     return f"{aggressor}->has_capitulated()"
 
 
-def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], gate: dict | None = None) -> list[str]:
+def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], gate: dict | None = None,
+                  key: str | None = None) -> list[str]:
     """Gone and capitulated derail arms for one arc, then the per-variant
     target arms. A hold gate (gate.hold_ideology) prepends the regime-hold
     block: while the aggressor is not yet on the required ideology the arc
     clock stays at zero and a held-month counter runs; past
     gate.hold_max_months the arc parks with gate.hold_reason. The block lives
     here, not in the tick, so the park fires inside the derail pass and a
-    repick still triggers."""
+    repick still triggers.
+
+    A support hold (gate.hold_support) differs: it holds only in smolder and
+    ends for good once the support is above gate.hold_support_min or the gate
+    focus is completed, latched in global.sandbox_scenario_hold_passed. While it
+    holds, the month the tick has just added is taken back, so the clock stands
+    still where it was."""
     agg = aggressor
     gone = f"{agg.lower()}_gone"
     capitulated = f"{agg.lower()}_capitulated"
@@ -1551,10 +1603,27 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
                      else f"    elif global.sandbox_target_variant == {i}:" if i < len(dkeys) - 1
                      else "    else:")
         chain.append(f"      $sandbox_check_targets_derail{len(targets[variant])}({agg}, {', '.join(targets[variant])})")
-    hold = gate.get("hold_ideology") if isinstance(gate, dict) else None
-    if not hold:
+    if not has_hold(gate):
         return chain
     cap, reason = gate["hold_max_months"], gate["hold_reason"]
+    hold = gate.get("hold_ideology")
+    if not hold:
+        out = [
+            "  if global.sandbox_scenario_phase == 0 and global.sandbox_scenario_hold_passed == 0"
+            f" and country_exists({agg}):",
+            f"    if {agg}->{hold_passed_name(key)}():",
+            "      global.&sandbox_scenario_hold_passed = 1",
+            "      global.&sandbox_scenario_hold_months = 0",
+            "    else:",
+            "      global.&sandbox_scenario_hold_months += 1",
+            "      global.&sandbox_scenario_arc_months -= 1",
+            f"      if global.sandbox_scenario_hold_months >= {cap}:",
+            "        global.&sandbox_scenario_phase = 3",
+            f"        $sandbox_log_sc(sc_derail, {reason})",
+            f"        $sandbox_log_sc(sc_end, {reason})",
+            "  if global.sandbox_scenario_phase < 3:",
+        ]
+        return out + ["  " + line for line in chain]
     out = [
         f"  if country_exists({agg}) and not {agg}->has_government({hold}):",
         "    global.&sandbox_scenario_hold_months += 1",
@@ -1795,7 +1864,7 @@ def render_gen_hsl(specs: list[tuple[str, dict]], trees: dict[str, Tree] | None 
         out.extend(render_telemetry(number, agg, data["targets"]))
         out.append("")
         out.append(f"{names['derail']}():")
-        out.extend(render_derail(number, agg, data["targets"], data.get("gate")))
+        out.extend(render_derail(number, agg, data["targets"], data.get("gate"), data.get("key")))
         out.append("")
         key = data.get("key", None)
         if isinstance(key, str):

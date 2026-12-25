@@ -829,6 +829,71 @@ def test_hold_gate_partial_fields_fail() -> None:
     assert "hold fields come as a set" in r.stdout
 
 
+SUPPORT_HOLD = (
+    'hold_support = "communism"\nhold_support_min = 0.3\nhold_support_focus = "GER_anschluss"\n'
+    'hold_max_months = 30\nhold_reason = "no_communist_support"')
+
+
+def support_spec(gate: str = SUPPORT_HOLD) -> str:
+    return GOOD_SPEC.replace('notes = "Rationale."', f'notes = "Rationale."\n\n[gate]\n{gate}')
+
+
+def test_support_hold_generates_latched_block_and_trigger() -> None:
+    mod = make_mod({"axis_expansion.toml": support_spec()})
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert ("  if global.sandbox_scenario_phase == 0 and global.sandbox_scenario_hold_passed == 0"
+            " and country_exists(GER):\n    if GER->sandbox_axis_hold_passed():\n"
+            "      global.&sandbox_scenario_hold_passed = 1\n") in gen, gen
+    assert "      global.&sandbox_scenario_arc_months -= 1\n" in gen
+    assert "      if global.sandbox_scenario_hold_months >= 30:\n" in gen
+    assert "$sandbox_log_sc(sc_derail, no_communist_support)" in gen
+    assert "$sandbox_log_sc(sc_end, no_communist_support)" in gen
+    triggers = (mod / "common" / "scripted_triggers"
+                / "99_sandbox_scenario_path_gen.hsl").read_text(encoding="utf-8")
+    assert ("sandbox_axis_hold_passed():\n  OR:\n    has_completed_focus(GER_anschluss)\n"
+            "    raw communism > 0.3\n") in triggers, triggers
+    assert run(mod, "--check").returncode == 0
+
+
+def test_ideology_hold_has_no_latch() -> None:
+    mod = make_mod({"axis_expansion.toml": support_spec(
+        'hold_ideology = "neutrality"\nhold_max_months = 30\nhold_reason = "no_regime_change"')})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "hold_passed" not in gen
+    assert "global.&sandbox_scenario_arc_months = 0" in gen
+
+
+def test_both_hold_forms_fail() -> None:
+    mod = make_mod({"axis_expansion.toml": support_spec(SUPPORT_HOLD + '\nhold_ideology = "neutrality"')})
+    r = run(mod)
+    assert r.returncode == 1 and "not both" in r.stdout, r.stdout
+
+
+def test_support_hold_partial_fields_fail() -> None:
+    for line in SUPPORT_HOLD.split("\n"):
+        mod = make_mod({"axis_expansion.toml": support_spec(SUPPORT_HOLD.replace(line, ""))})
+        r = run(mod)
+        assert r.returncode == 1 and "hold fields come as a set" in r.stdout, (line, r.stdout)
+
+
+def test_support_hold_bad_values_fail() -> None:
+    cases = [
+        ('"communism"', '"marxism"', "hold_support must be one of"),
+        ("= 0.3", "= 1.5", "hold_support_min must be a number from 0 to 1"),
+        ("= 0.3", "= -0.1", "hold_support_min must be a number from 0 to 1"),
+        ("= 0.3", "= true", "hold_support_min must be a number from 0 to 1"),
+        ('"GER_anschluss"', '"GER_nope"', "hold_support_focus 'GER_nope' not in"),
+        ("= 30", "= 0", "hold_max_months must be a positive integer"),
+    ]
+    for old, new, message in cases:
+        mod = make_mod({"axis_expansion.toml": support_spec(SUPPORT_HOLD.replace(old, new))})
+        r = run(mod)
+        assert r.returncode == 1 and message in r.stdout, (new, r.stdout)
+
+
 def eligible_line(gen: str, func: str = "gen_axis_expansion_eligible():") -> str:
     lines = gen.splitlines()
     return lines[lines.index(func) + 1]
@@ -1674,6 +1739,12 @@ def test_grant_with_hold_gate_fails() -> None:
     spec = GRANT_SPEC.replace(
         "[ladder]",
         '[gate]\nhold_ideology = "neutrality"\nhold_max_months = 30\nhold_reason = "no_regime_change"\n\n[ladder]')
+    r = run(make_mod({"axis_expansion.toml": spec}))
+    assert r.returncode == 1 and "cannot be combined with a hold gate" in r.stdout, r.stdout
+
+
+def test_grant_with_support_hold_fails() -> None:
+    spec = GRANT_SPEC.replace("[ladder]", f"[gate]\n{SUPPORT_HOLD}\n\n[ladder]")
     r = run(make_mod({"axis_expansion.toml": spec}))
     assert r.returncode == 1 and "cannot be combined with a hold gate" in r.stdout, r.stdout
 
