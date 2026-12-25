@@ -398,6 +398,19 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
         if not isinstance(data.get("key"), str):
             errors.append(f"{name}: skip_if requires the spec to have a key")
 
+    skip_reasons = data.get("skip_reasons", None)
+    if skip_reasons is not None:
+        if not isinstance(skip_reasons, dict) or not all(
+                FUNC_NAME_RE.match(label) and isinstance(trigger, str) and FUNC_NAME_RE.match(trigger)
+                for label, trigger in skip_reasons.items()):
+            errors.append(f"{name}: skip_reasons must map a log label to a scripted trigger name")
+        else:
+            taken = sorted(set(skip_reasons) & {"targets", "capitulated"})
+            if taken:
+                errors.append(f"{name}: skip_reasons labels already in use: {taken}")
+        if not isinstance(data.get("key"), str):
+            errors.append(f"{name}: skip_reasons requires the spec to have a key")
+
     return errors
 
 
@@ -1666,7 +1679,8 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
                 has_dlc: list[str] | None = None,
                 has_dlc_any: list[str] | None = None,
                 path_gate: bool = False,
-                skip_if: str | None = None) -> list[str]:
+                skip_if: str | None = None,
+                skip_reasons: dict[str, str] | None = None) -> list[str]:
     """Pin branch, eligibility entry and pick log for one arc. Three small
     functions because the hand dispatcher hosts them at three positions.
 
@@ -1682,6 +1696,10 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
 
     A capitulated aggressor is skipped before both, and logged as
     `sc_skip_capitulated`: the derail would fire on the next tick.
+
+    `skip_reasons` maps a label to a hand-written scripted trigger that needs
+    its own log line, `sc_skip_<label>`. They are tested in the spec's order,
+    after the capitulation and before everything else.
 
     Eligibility has three parts:
 
@@ -1739,12 +1757,10 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
             "else:",
             *(f"  {line}" for line in add),
         ]
-    add = [
-        f"if {_capitulated(aggressor)}:",
-        f"  $sandbox_log_sc(sc_skip_capitulated, {key})",
-        "else:",
-        *(f"  {line}" for line in add),
-    ]
+    first = [f"if {_capitulated(aggressor)}:", f"  $sandbox_log_sc(sc_skip_capitulated, {key})"]
+    for label, trigger in (skip_reasons or {}).items():
+        first += [f"elif {aggressor}->{trigger}():", f"  $sandbox_log_sc(sc_skip_{label}, {key})"]
+    add = [*first, "else:", *(f"  {line}" for line in add)]
 
     return [
         f"{names['pin']}():",
@@ -1871,7 +1887,7 @@ def render_gen_hsl(specs: list[tuple[str, dict]], trees: dict[str, Tree] | None 
             out.extend(render_pick(names, number, agg, key, data.get("targets"),
                                    data.get("has_dlc"), data.get("has_dlc_any"),
                                    bool(trees and arc_closing_sets(data, trees[agg])),
-                                   data.get("skip_if")))
+                                   data.get("skip_if"), data.get("skip_reasons")))
             out.append("")
             if isinstance(data.get("joiners"), dict) and data["joiners"].get("invite_event"):
                 out.extend(render_joiners(data))
@@ -2081,15 +2097,18 @@ def load_trees(mod_dir: Path, specs: list[tuple[str, dict]],
 
 
 def skip_trigger_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
-    """A spec's `skip_if` must name a scripted trigger of the mod: the compiler
-    would not notice a missing one."""
-    wanted = [(name, data["skip_if"]) for name, data in specs if isinstance(data.get("skip_if"), str)]
+    """A spec's `skip_if` and `skip_reasons` must name scripted triggers of the
+    mod: the compiler would not notice a missing one."""
+    wanted = [(name, "skip_if", data["skip_if"]) for name, data in specs if isinstance(data.get("skip_if"), str)]
+    wanted += [(name, "skip_reasons", trigger) for name, data in specs
+               if isinstance(data.get("skip_reasons"), dict)
+               for trigger in data["skip_reasons"].values() if isinstance(trigger, str)]
     if not wanted:
         return []
     text = "\n".join(p.read_text(encoding="utf-8", errors="replace")
                      for p in sorted((mod_dir / "common" / "scripted_triggers").glob("*.hsl")))
-    return [f"{name}: skip_if trigger {trigger!r} is not defined in common/scripted_triggers"
-            for name, trigger in wanted if not re.search(rf"^{re.escape(trigger)}:", text, re.M)]
+    return [f"{name}: {field} trigger {trigger!r} is not defined in common/scripted_triggers"
+            for name, field, trigger in wanted if not re.search(rf"^{re.escape(trigger)}:", text, re.M)]
 
 
 def release_hook_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:

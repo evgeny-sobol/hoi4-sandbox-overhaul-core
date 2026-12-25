@@ -1888,6 +1888,40 @@ def test_skip_if_without_the_trigger_fails() -> None:
     assert r.returncode == 1 and "is not defined" in r.stdout, r.stdout
 
 
+def reasons_spec(table: str) -> str:
+    return GOOD_SPEC.replace('notes = "Rationale."', f'notes = "Rationale."\n\n[skip_reasons]\n{table}')
+
+
+def test_skip_reasons_log_their_own_line_in_order() -> None:
+    mod = make_mod({"axis_expansion.toml": reasons_spec('rule = "sandbox_axis_lost"\nslots = "sandbox_axis_full"')})
+    folder = mod / "common" / "scripted_triggers"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "99_hand.hsl").write_text("sandbox_axis_lost:\n  has_war(yes)\nsandbox_axis_full:\n  has_war(yes)\n",
+                                        encoding="utf-8")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert ("      $sandbox_log_sc(sc_skip_capitulated, axis)\n"
+            "    elif GER->sandbox_axis_lost():\n"
+            "      $sandbox_log_sc(sc_skip_rule, axis)\n"
+            "    elif GER->sandbox_axis_full():\n"
+            "      $sandbox_log_sc(sc_skip_slots, axis)\n"
+            "    else:\n") in gen, gen
+    assert run(mod, "--check").returncode == 0
+
+
+def test_skip_reasons_without_the_trigger_fails() -> None:
+    r = run(make_mod({"axis_expansion.toml": reasons_spec('rule = "sandbox_axis_lost"')}))
+    assert r.returncode == 1 and "skip_reasons trigger" in r.stdout, r.stdout
+
+
+def test_skip_reasons_label_in_use_fails() -> None:
+    mod = make_mod({"axis_expansion.toml": reasons_spec('targets = "sandbox_axis_lost"')})
+    add_trigger(mod, "sandbox_axis_lost")
+    r = run(mod)
+    assert r.returncode == 1 and "already in use" in r.stdout, r.stdout
+
+
 # The pool gate's dead-target block, run against a fake world. What "dead" means
 # is read from the macro the gate and the derail arms share.
 MACROS = TOOL.parents[1] / "common" / "macros.hml"
