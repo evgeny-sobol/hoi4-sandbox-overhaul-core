@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard: the iteration-2 invariants that compile clean when broken (issue 10).
 
-Twelve checks, each one asserting a decision recorded in an ADR or the spec:
+Thirteen checks, each one asserting a decision recorded in an ADR or the spec:
 
 1. ADR-0010: zero `*.gui` files in the mod (no `interface/` overrides, no
    `scripted_gui` panels). A `.gui` copy silently couples both mods to upstream
@@ -40,6 +40,14 @@ Twelve checks, each one asserting a decision recorded in an ADR or the spec:
     a faction leader and for a country at war. Each gate is a modifier of its
     own (two triggers in one modifier are an AND) and no `add` follows it,
     which would lift the score above 0 again.
+13. Ticket scenario-engine-regressions/80: a focus whose reward attacks an open
+    set (an ideology, a continent, all majors) has a war goal gate over that set,
+    or one that names every tag of a category the reward names. A gate on a few
+    fixed tags protects only them. Behind an open gate the AI weights name no
+    antagonism, rivalry or fixed friend. `analyze_war_focus_targets.py` reads the
+    rewards; a focus it cannot judge is listed in WAR_SET_EXEMPT with the reason.
+    An offer to the own allies or subjects is no war goal: a focus that only offers is
+    exempt, and the gate of one that also attacks at once looks at the attacked alone.
 
 Usage:
     check_acceptance_static.py [mod_dir ...] [--self-test]
@@ -321,6 +329,10 @@ COPIED_STATE_OK = {
     ("common/sandbox_state_lists.hml", f"macro sandbox_states_{name}():", 1017)
     for name in ("CHI_sea_guidance_and_support", "CHI_sea_overlordship_over_indochina")
 }
+# The Rt56 reward of ENG_enforce_decolonization names 334 itself and the gate
+# mirrors it: the same Borneo state under another file name.
+COPIED_STATE_OK.add(("common/scripted_triggers/99_sandbox_war_targets.hsl",
+                     "sandbox_war_target_ENG_enforce_decolonization:", 334))
 LIST_MACRO = re.compile(r"(?m)^macro sandbox_states_(\w+)\(\):\n((?:  .*\n?)+)")
 
 
@@ -440,6 +452,44 @@ def join_gate_problems(mod: pathlib.Path) -> list[str]:
             if ["factor(0)", gate] not in modifiers[last_add + 1:]]
 
 
+WAR_SET_EXEMPT = {
+    "RAJ_consult_with_congress_leaders": "joins the war ENG already fights, picks no target",
+    "RAJ_linlithgows_declaration_of_war": "joins the war ENG already fights, picks no target",
+    "GER_african_allies": "the only war line of the shared event is for FIN, never a target here",
+    "FIN_control_the_flux_of_iron_ore": "the gate names every state the demand goes to",
+    "FIN_integrate_kola_and_karelia": "the gate names every state the demand goes to",
+    **dict.fromkeys(("BUL_the_unification_of_the_balkans", "YUG_form_the_balkan_federation",
+                     "CHI_seize_the_mantle_of_national_governance",
+                     "CHL_propose_closer_cooperation"),
+                    "offers only to the own allies or subjects, war follows a refusal"),
+}
+FIXED_WEIGHT = re.compile(r"antagonism|rivalry|\$opinion_factor|\$ai_betrayal_modifier_vs"
+                          r"|\$force_assessment|->is_friend_of_PREV")
+
+
+def war_set_problems(mod: pathlib.Path, roots: list[pathlib.Path] | None = None) -> list[str]:
+    sys.path.insert(0, str(HERE))
+    import analyze_war_focus_targets as targets
+
+    found = {f.fid: f for f in targets.open_sets(targets.Game(mod, roots))}
+    if not found:
+        return [f"{mod.name}: no focus with an open war set was read"]
+    problems = [f"{mod.name}: {f.file} {fid} attacks an open set and has {f.state()}"
+                for fid, f in found.items()
+                if f.state() not in ("open gate", "tags cover")
+                and fid not in WAR_SET_EXEMPT]
+    for path in sorted((mod / "common/national_focus").glob("*.include")):
+        fid = None
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            head = re.match(r"\s*[+\-]?\w*focus\[id\s*=\s*([^\]\s]+)\]", line)
+            if head:
+                fid = head.group(1)
+            elif (fid in found and found[fid].state() == "open gate"
+                  and FIXED_WEIGHT.search(line.split("#")[0])):
+                problems.append(f"{mod.name}: {path.stem} {fid} weighs fixed tags: {line.strip()}")
+    return problems
+
+
 CHECKS = (
     ("gui", gui_problems),
     ("targeted_modifier", targeted_modifier_problems),
@@ -453,6 +503,7 @@ CHECKS = (
     ("state_id", state_id_problems),
     ("list_index", list_index_problems),
     ("join_gate", join_gate_problems),
+    ("war_set", war_set_problems),
 )
 CHECKS_BY_NAME = dict(CHECKS)
 
@@ -514,7 +565,7 @@ def negative_self_test() -> int:
                 failures += 1
 
         for check, fn in CHECKS:
-            if check in ("economic_posture", "sync", "catalog", "focus_gate"):
+            if check in ("economic_posture", "sync", "catalog", "focus_gate", "war_set"):
                 continue  # subprocess/vanilla checks: proven below
             if fn(mod):
                 print(f"SELFTEST FAIL {check}: flagged the clean fixture")
@@ -605,6 +656,30 @@ def negative_self_test() -> int:
                                        "_sandbox-r56/common/national_focus/x.include":
                                        gate.replace("      var:L_targets[1]->y()\n", "")})
         caught("list_index", "ungated", {"_sandbox-r56/common/sandbox_state_lists.hml": lists})
+
+        def war_set(label: str, gate: str, weight: str, expected: bool) -> None:
+            nonlocal failures
+            base = root / "war_set" / label / "_sandbox"
+            (base / "common/national_focus").mkdir(parents=True)
+            (base / "common/national_focus/x.txt").write_text(
+                "focus_tree = { country = { modifier = { tag = TAG } } focus = { id = X "
+                "available = { " + gate + " } completion_reward = { every_other_country = { "
+                "limit = { has_government = communism } ROOT = { create_wargoal = { "
+                "target = PREV type = annex_everything } } } } } }\n", encoding="utf-8")
+            (base / "common/national_focus/x.include").write_text(
+                f"  focus[id = X]:\n    ai_will_do:\n      +modifier:\n        {weight}\n",
+                encoding="utf-8")
+            if bool(war_set_problems(base, [base])) != expected:
+                print(f"SELFTEST FAIL war_set: {label}")
+                failures += 1
+
+        open_gate = "all_other_country = { can_PREV_get_wargoal_on_THIS = yes }"
+        war_set("open", open_gate, "$ai_betrayal_modifier()", expected=False)
+        war_set("no_gate", "is_subject = no", "$ai_betrayal_modifier()", expected=True)
+        war_set("fixed", "SOV = { can_PREV_get_wargoal_on_THIS = yes }",
+                "$ai_betrayal_modifier()", expected=True)
+        war_set("antagonism", open_gate, "$ai_antagonism_modifier($SOV)", expected=True)
+        war_set("fixed_friend", open_gate, "$SOV->is_friend_of_PREV()", expected=True)
 
         # The subprocess checks are proven against a tree that has nothing they
         # need: no plans, no specs, nothing synced, no includes.

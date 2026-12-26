@@ -698,6 +698,24 @@ macro force_assessment_scale(var_):
     $force_assessment_curve(fa_ratio, fa_mult)
     var_ = var_ * fa_mult
 
+# Antagonism over named tags that stand under a limit: `init`, then `into`
+# under the limit of each tag, then `finish`. No tag left is neutral.
+macro limited_antagonism_init():
+  opinion_sum = 0
+  opinion_count = 0
+  $force_assessment_init()
+
+macro limited_antagonism_into(_tag_):
+  opinion_sum += $opinion_factor(_tag_)
+  opinion_count += 1
+  $force_assessment_target_into(_tag_)
+
+macro limited_antagonism_finish(out_):
+  out_ = 1
+  if opinion_count > 0:
+    out_ = 1 - opinion_sum / opinion_count
+    $force_assessment_scale(out_)
+
 # Dynamic state-owner focus force assessment (spec .scratch/force-assessment).
 # Computes the deduplicated Defensive coalition union across all unique
 # non-self target owners in temp array unique_owners[], then folds the

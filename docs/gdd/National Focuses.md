@@ -265,7 +265,7 @@ The owner lists are built weekly, not per focus evaluation. Each `update_<TAG>_n
 ```
 No antagonism and no rivalry here: for these focuses the AI does not compare strength or opinion. Use `controller` where the reward targets the controller. Where the reward skips some countries (`NOT = { is_subject_of = ROOT }` and the like), repeat that limit: a `sandbox_war_gate_*` trigger runs the gate under it and a `sandbox_war_betray_*` trigger adds it to the betrayal test. The owner lists above stay for the focuses that already use them.
 
-**Antagonism** with an *open set* (every country that meets a limit: a continent, an ideology, neighbours, core states). The focus is closed when one of its current targets is a friend the Honor band does not allow it to attack. The gate asks the reward limit of every country:
+**Antagonism** with an *open set* (every country that meets a limit: a continent, an ideology, neighbours, core states). The focus is closed when one of its current targets is a friend the Honor band does not allow it to attack. The AI takes war support and, when a current target is a friend, the betrayal factor: no antagonism and no rivalry. The gate asks the reward limit of every country:
 ```
 # common/scripted_triggers/99_sandbox_war_targets.hsl
 sandbox_war_target_<focus>:          # THIS = candidate, the reward limit
@@ -301,6 +301,14 @@ sandbox_war_friend_<focus>:
 - Keep `tooltip(...)`: without it the unmet line prints the raw condition.
 - The blocks are scripted triggers because an `.include` reads a `name:` line as a path into an existing block.
 - Where the reward itself skips every kind of friend (ally, guaranteed country, non-aggression pact), leave the gate out.
+- An ally includes a subject. A reward that skips faction members, guaranteed countries and pact partners but not subjects keeps its gate.
+- The set is whatever the reward attacks in the end: through events (a demand with a war goal on refusal), scripted effects and arrays as much as in the focus block. Where the reward attacks a fixed tag while it exists and an open set otherwise, gate each under its own condition.
+- Exception: a reward, or a branch of it, that only offers something to the own allies or subjects and gives a war goal on a refusal has no gate (`BUL_the_unification_of_the_balkans`, the subject branch of `GER_fate_of_czechoslovakia`). Where the same focus also gives a war goal at once (`EST_baltic_unification`, `PRC_allow_autonomous_regions`), its gate and AI weights look only at the countries that get it, by the limit of that branch: the allies that only get the offer do not close the focus and do not count in the weights, and the focus country itself is never a target.
+- A reward that aims at friends on purpose (`GER_the_end_to_fascist_europe`, `JAP_strike_down_the_enemy_of_the_people`) follows the same rule, so it opens at the Honor band of the friends it attacks.
+- Both mods carry their own `99_sandbox_war_targets.hsl`: the trees, the rewards and the state ids differ.
+- `check_acceptance_static.py` (check 13) reads every reward and fails on an open set whose gate is missing or names only some tags, and on antagonism, rivalry or a fixed friend behind an open gate. `analyze_war_focus_targets.py --open` lists the focuses.
+
+A category the reward names (`is_literally_china`) may instead be spelled out tag by tag, when the list is the whole category; such a focus keeps the pattern of fixed tags.
 
 A focus that names fixed tags under a limit (a government, not at war) keeps the full pattern per tag, with each gate under that limit (`sandbox_war_tag_gate_*`). Never aim a gate or a weight at `$PREV` or `$ROOT` at focus level: that is the country itself, and `check_acceptance_static.py` fails on it.
 

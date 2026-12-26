@@ -76,6 +76,7 @@ EXPECTED_ONLY_CORE = {
 # check_cw_fuses.py is shared; its baseline (check_cw_fuses_baseline) is per-mod
 # and is never synced: each mod's baseline is built from its own merged roots.
 SHARED_MISC = [
+    ".scratch/scripts/analyze_war_focus_targets.py",
     ".scratch/scripts/check_acceptance_static.py",
     ".scratch/scripts/check_derail_arms.py",
     ".scratch/scripts/check_focus_splices.py",
