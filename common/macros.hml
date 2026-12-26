@@ -390,6 +390,17 @@ macro is_friend_of(_country_):
       is_guaranteed_by(_country_)
       has_non_aggression_pact_with(_country_)
 
+# `is_friend_of` that is false for the country itself, which the game counts as
+# its own ally. For the weights of a focus: it is never its own target.
+macro is_other_friend_of(_country_):
+  custom_override_tooltip:
+    tooltip(LocKey_is_friend_of_{_country_}_tt)
+    not tag(_country_)
+    OR:
+      is_ally_with(_country_)
+      is_guaranteed_by(_country_)
+      has_non_aggression_pact_with(_country_)
+
 macro is_rival_of(_country_):
   custom_override_tooltip:
     tooltip(LocKey_is_rival_of_{_country_}_tt)
@@ -679,8 +690,9 @@ macro force_assessment_init():
   fa_max_excess = 0
   fa_any = 0
 
+# The country itself is no target: shared trees name their takers.
 macro force_assessment_target_into(_tag_):
-  if country_exists(_tag_):
+  if country_exists(_tag_) and not tag(_tag_):
     fa_any = 1
     fa_own = _tag_.own_power
     fa_def = _tag_.defensive_power
@@ -715,6 +727,26 @@ macro limited_antagonism_finish(out_):
   if opinion_count > 0:
     out_ = 1 - opinion_sum / opinion_count
     $force_assessment_scale(out_)
+
+# Mean opinion in a tree that several countries take: the taker is left out.
+# `limited_antagonism_init` / `_finish` around the `into_other` lines.
+macro antagonism_into_other(_tag_):
+  if not tag(_tag_):
+    $limited_antagonism_into(_tag_)
+
+macro limited_cooperation_init():
+  opinion_sum = 0
+  opinion_count = 0
+
+macro cooperation_into_other(_tag_):
+  if not tag(_tag_):
+    opinion_sum += $opinion_factor(_tag_)
+    opinion_count += 1
+
+macro limited_cooperation_finish(out_):
+  out_ = 1
+  if opinion_count > 0:
+    out_ = 1 + opinion_sum / opinion_count
 
 # Dynamic state-owner focus force assessment (spec .scratch/force-assessment).
 # Computes the deduplicated Defensive coalition union across all unique

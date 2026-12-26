@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard: the iteration-2 invariants that compile clean when broken (issue 10).
 
-Thirteen checks, each one asserting a decision recorded in an ADR or the spec:
+Fourteen checks, each one asserting a decision recorded in an ADR or the spec:
 
 1. ADR-0010: zero `*.gui` files in the mod (no `interface/` overrides, no
    `scripted_gui` panels). A `.gui` copy silently couples both mods to upstream
@@ -48,6 +48,11 @@ Thirteen checks, each one asserting a decision recorded in an ADR or the spec:
     rewards; a focus it cannot judge is listed in WAR_SET_EXEMPT with the reason.
     An offer to the own allies or subjects is no war goal: a focus that only offers is
     exempt, and the gate of one that also attacks at once looks at the attacked alone.
+14. Ticket scenario-engine-regressions/82: a country is never a target of its own
+    focus. No weight names the only tag of the tree (opinion, force assessment,
+    rivalry, friend test), except under a war filter, which excludes the focus
+    country. In shared trees the two guards in core do it: `is_friend_of_PREV`
+    is false for the country itself and `force_assessment_target_into` skips it.
 
 Usage:
     check_acceptance_static.py [mod_dir ...] [--self-test]
@@ -490,6 +495,60 @@ def war_set_problems(mod: pathlib.Path, roots: list[pathlib.Path] | None = None)
     return problems
 
 
+OWN_WEIGHTS = (r"(?:opinion_factor|force_assessment_target_into|rivalry_vs_into"
+               r"|ai_rivalry_modifier(?:_max)?|ai_betrayal_modifier_vs|ai_antagonism_modifier"
+               r"|ai_cooperation_modifier|limited_antagonism_into|antagonism_into_other)")
+
+
+def own_weight_lines(text: str, owners: dict[str, set]) -> list[tuple[str, str]]:
+    """(focus, line) for every weight line that names the only owner of its tree."""
+    found, fid, guard = [], None, None
+    lines = [line.split("#")[0].rstrip() for line in text.splitlines()]
+    lines = [line for line in lines if line.strip()]
+    for i, line in enumerate(lines):
+        code, indent = line.strip(), len(line) - len(line.lstrip())
+        head = re.match(r"[+\-]?\w*focus\[id\s*=\s*([^\]\s]+)\]", code)
+        if head:
+            fid, guard = head.group(1), None
+        if guard is not None and indent <= guard:
+            guard = None
+        if re.match(r"if .*->sandbox_war_filter_", code):
+            guard = indent
+        tags = owners.get(fid, set())
+        if guard is not None or len(tags) != 1:
+            continue
+        own = next(iter(tags))
+        friend = re.search(rf"(?<![\w.])\$?{own}->is_friend_of_PREV", code)
+        if friend and i + 1 < len(lines) and f"{own}->sandbox_war_filter_" in lines[i + 1]:
+            continue
+        if friend or re.search(OWN_WEIGHTS + rf"\([^)]*\${own}\b", code):
+            found.append((fid, code))
+    return found
+
+
+def own_target_problems(mod: pathlib.Path, roots: list[pathlib.Path] | None = None) -> list[str]:
+    sys.path.insert(0, str(HERE))
+    import analyze_war_focus_targets as targets
+
+    owners = targets.Game(mod, roots).owners
+    if not owners:
+        return [f"{mod.name}: no focus tree was read"]
+    problems = [f"{mod.name}: {path.stem} {fid} weighs its own country: {line}"
+                for path in sorted((mod / "common/national_focus").glob("*.include"))
+                for fid, line in own_weight_lines(path.read_text(encoding="utf-8-sig"), owners)]
+    for rel, head, guard in (
+            ("common/macros.hml", "macro force_assessment_target_into(_tag_):", "not tag(_tag_)"),
+            ("common/scripted_triggers/99_sandbox_scripted_triggers.hsl", "is_friend_of_PREV:",
+             "$is_other_friend_of(PREV)"),
+            ("common/macros.hml", "macro is_other_friend_of(_country_):", "not tag(_country_)")):
+        path = mod / rel
+        body = path.read_text(encoding="utf-8-sig") if path.exists() else ""
+        block = re.search(rf"(?ms)^{re.escape(head)}\n(.*?)(?=^\S|\Z)", body)
+        if not block or guard not in block.group(1):
+            problems.append(f"{mod.name}: {rel} {head} does not skip the country itself")
+    return problems
+
+
 CHECKS = (
     ("gui", gui_problems),
     ("targeted_modifier", targeted_modifier_problems),
@@ -504,6 +563,7 @@ CHECKS = (
     ("list_index", list_index_problems),
     ("join_gate", join_gate_problems),
     ("war_set", war_set_problems),
+    ("own_target", own_target_problems),
 )
 CHECKS_BY_NAME = dict(CHECKS)
 
@@ -565,7 +625,7 @@ def negative_self_test() -> int:
                 failures += 1
 
         for check, fn in CHECKS:
-            if check in ("economic_posture", "sync", "catalog", "focus_gate", "war_set"):
+            if check in ("economic_posture", "sync", "catalog", "focus_gate", "war_set", "own_target"):
                 continue  # subprocess/vanilla checks: proven below
             if fn(mod):
                 print(f"SELFTEST FAIL {check}: flagged the clean fixture")
@@ -680,6 +740,46 @@ def negative_self_test() -> int:
                 "$ai_betrayal_modifier()", expected=True)
         war_set("antagonism", open_gate, "$ai_antagonism_modifier($SOV)", expected=True)
         war_set("fixed_friend", open_gate, "$SOV->is_friend_of_PREV()", expected=True)
+
+        guards = {
+            "common/macros.hml":
+                "macro force_assessment_target_into(_tag_):\n"
+                "  if country_exists(_tag_) and not tag(_tag_):\n    y()\n"
+                "macro is_other_friend_of(_country_):\n  not tag(_country_)\n",
+            "common/scripted_triggers/99_sandbox_scripted_triggers.hsl":
+                "is_friend_of_PREV:\n  $is_other_friend_of(PREV)\n",
+        }
+
+        def own_target(label: str, weight: str, expected: bool, broken_guard: str = "") -> None:
+            nonlocal failures
+            base = root / "own_target" / label / "_sandbox"
+            files = {
+                "common/national_focus/x.txt":
+                    "focus_tree = { country = { modifier = { tag = TAG } } focus = { id = X } }\n",
+                "common/national_focus/x.include":
+                    f"  focus[id = X]:\n    ai_will_do:\n      +modifier:\n        {weight}\n",
+                **{rel: text.replace(broken_guard, "") if broken_guard else text
+                   for rel, text in guards.items()},
+            }
+            for rel, text in files.items():
+                target = base / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding="utf-8")
+            if bool(own_target_problems(base, [base])) != expected:
+                print(f"SELFTEST FAIL own_target: {label}")
+                failures += 1
+
+        own_target("other", "antagonism = 1 - $opinion_factor($SOV)", expected=False)
+        own_target("opinion", "antagonism = 1 - $opinion_factor($TAG)", expected=True)
+        own_target("force", "$force_assessment_target_into($TAG)", expected=True)
+        own_target("rivalry", "$ai_rivalry_modifier_max($SOV, $TAG)", expected=True)
+        own_target("friend", "$TAG->is_friend_of_PREV()", expected=True)
+        own_target("war_filter", "if TAG->sandbox_war_filter_x():\n          "
+                   "$ai_antagonism_modifier($TAG)", expected=False)
+        for label, guard in (("force_guard", "and not tag(_tag_)"),
+                             ("friend_guard", "not tag(_country_)"),
+                             ("trigger_guard", "$is_other_friend_of(PREV)")):
+            own_target(label, "y()", expected=True, broken_guard=guard)
 
         # The subprocess checks are proven against a tree that has nothing they
         # need: no plans, no specs, nothing synced, no includes.
