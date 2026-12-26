@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard: the iteration-2 invariants that compile clean when broken (issue 10).
 
-Fifteen checks, each one asserting a decision recorded in an ADR or the spec:
+Sixteen checks, each one asserting a decision recorded in an ADR or the spec:
 
 1. ADR-0010: zero `*.gui` files in the mod (no `interface/` overrides, no
    `scripted_gui` panels). A `.gui` copy silently couples both mods to upstream
@@ -59,6 +59,11 @@ Fifteen checks, each one asserting a decision recorded in an ADR or the spec:
     and its events, plus `will_lead_to_war_with` and `add_to_war`. NO_WAR_EXEMPT
     lists, with the reason, the rewards that are hostile without a war goal and
     those whose war the reading does not see.
+16. Ticket scenario-engine-regressions/81: a focus whose reward gives a war goal
+    or declares war at once has a war goal gate in its `available`. At once means
+    without anybody's choice: a tooltip, or an option of an event that has more
+    than one, is not. NO_GATE_EXEMPT lists, with the reason, the rewards that
+    attack nobody a gate would be asked about.
 
 Usage:
     check_acceptance_static.py [mod_dir ...] [--self-test]
@@ -632,6 +637,50 @@ def no_war_problems(mod: pathlib.Path, roots: list[pathlib.Path] | None = None) 
     return problems
 
 
+GATE_TRIGGERS = ("can_PREV_get_wargoal_on_THIS", "sandbox_can_ROOT_get_wargoal_on_THIS")
+NO_GATE_EXEMPT = {
+    "CZE_exclude_the_slovaks": "war on our own breakaway, Slovakia",
+    "YUG_join_allies": "war on our own breakaway, Croatia",
+    "VEN_rebellion": "our own civil war",
+    "RAJ_give_me_blood_and_i_will_grant_you_freedom": "war of independence on our overlord's side",
+    "CHI_collapse_the_coalition": "war on our own overlord",
+    "AFG_unification_or_death": "never available",
+}
+
+
+def has_war_gate(game, tree: list, seen: frozenset = frozenset()) -> bool:
+    """Does a trigger tree, scripted triggers included, ask for the Honor band?"""
+    for key, val in tree:
+        if key in GATE_TRIGGERS:
+            return True
+        if isinstance(val, list):
+            if has_war_gate(game, val, seen):
+                return True
+        elif val == "yes" and key in game.triggers and key not in seen:
+            if has_war_gate(game, game.triggers[key], seen | {key}):
+                return True
+    return False
+
+
+def ungated_war_problems(mod: pathlib.Path, roots: list[pathlib.Path] | None = None) -> list[str]:
+    sys.path.insert(0, str(HERE))
+    import analyze_war_focus_targets as targets
+
+    game = targets.Game(mod, roots)
+    if not game.focuses:
+        return [f"{mod.name}: no focus tree was read"]
+    problems = []
+    for fid in sorted(game.focuses):
+        if fid in NO_GATE_EXEMPT:
+            continue
+        victims = targets.war_victims(game, fid, at_once=True)[1]
+        if victims and not any(has_war_gate(game, val) for key, val in game.focuses[fid]
+                               if key == "available" and isinstance(val, list)):
+            problems.append(f"{mod.name}: {game.files[fid]} {fid} goes to war at once on "
+                            f"{', '.join(victims[:4])} and has no war goal gate")
+    return problems
+
+
 CHECKS = (
     ("gui", gui_problems),
     ("targeted_modifier", targeted_modifier_problems),
@@ -648,6 +697,7 @@ CHECKS = (
     ("war_set", war_set_problems),
     ("own_target", own_target_problems),
     ("no_war", no_war_problems),
+    ("ungated_war", ungated_war_problems),
 )
 CHECKS_BY_NAME = dict(CHECKS)
 
@@ -710,7 +760,7 @@ def negative_self_test() -> int:
 
         for check, fn in CHECKS:
             if check in ("economic_posture", "sync", "catalog", "focus_gate", "war_set", "own_target",
-                         "no_war"):
+                         "no_war", "ungated_war"):
                 continue  # subprocess/vanilla checks: proven below
             if fn(mod):
                 print(f"SELFTEST FAIL {check}: flagged the clean fixture")
@@ -893,6 +943,33 @@ def negative_self_test() -> int:
         no_war("join_war", "add_to_war = { targeted_alliance = SOV enemy = TUR }", wargoal_gate,
                expected=False)
         no_war("lead", peace, wargoal_gate, expected=False, extra="will_lead_to_war_with = SOV")
+
+        def ungated(label: str, reward: str, available: str, expected: bool) -> None:
+            nonlocal failures
+            base = root / "ungated_war" / label / "_sandbox"
+            (base / "common/national_focus").mkdir(parents=True)
+            (base / "common/scripted_triggers").mkdir(parents=True)
+            (base / "events").mkdir()
+            (base / "common/national_focus/x.txt").write_text(
+                "focus_tree = { country = { modifier = { tag = TAG } } focus = { id = X "
+                "available = { " + available + " } completion_reward = { " + reward + " } } }\n",
+                encoding="utf-8")
+            (base / "common/scripted_triggers/x.txt").write_text(
+                "gate_x = { SOV = { can_PREV_get_wargoal_on_THIS = yes } }\n", encoding="utf-8")
+            (base / "events/x.txt").write_text(
+                "country_event = { id = x.1 option = { ROOT = { " + war + " } } option = { } }\n",
+                encoding="utf-8")
+            if bool(ungated_war_problems(base, [base])) != expected:
+                print(f"SELFTEST FAIL ungated_war: {label}")
+                failures += 1
+
+        ungated("no_gate", war, "is_subject = no", expected=True)
+        ungated("gate", war, "SOV = { can_PREV_get_wargoal_on_THIS = yes }", expected=False)
+        ungated("state_gate", war, "64 = { owner = { sandbox_can_ROOT_get_wargoal_on_THIS = yes } }",
+                expected=False)
+        ungated("scripted_gate", war, "gate_x = yes", expected=False)
+        ungated("demand_first", "SOV = { country_event = x.1 }", "is_subject = no", expected=False)
+        ungated("tooltip", "effect_tooltip = { " + war + " }", "is_subject = no", expected=False)
 
         # The subprocess checks are proven against a tree that has nothing they
         # need: no plans, no specs, nothing synced, no includes.

@@ -189,10 +189,15 @@ ITERATOR = re.compile(r"^(every|random|any|all)_|^for_each_scope_loop$")
 
 
 class Scan:
-    """Every war effect one focus can lead to, with the scopes resolved."""
+    """Every war effect one focus can lead to, with the scopes resolved.
 
-    def __init__(self, game: Game) -> None:
+    With `at_once` only what happens without anybody's choice: no tooltip, and of
+    an event its `immediate` block, plus its option where there is only one.
+    """
+
+    def __init__(self, game: Game, at_once: bool = False) -> None:
         self.game = game
+        self.at_once = at_once
         self.wars: list[tuple] = []  # (victim, attacker, path)
         self.other: list[tuple] = []  # (effect, scope, detail)
         self.seen: set = set()
@@ -226,6 +231,8 @@ class Scan:
             if key.lower() in ("if", "else", "else_if", "limit", "option"):
                 key = key.lower()
             if key == "limit" or key == "trigger" or key == "ai_chance":
+                continue
+            if key == "effect_tooltip" and self.at_once:
                 continue
             if key in ("create_wargoal", "declare_war_on") and isinstance(val, list):
                 target = field(val, "target")
@@ -279,7 +286,11 @@ class Scan:
             self.other.append(("missing_event", recipient, eid))
             return
         inner = {"root": recipient, "from": sender, "path": ctx["path"] + [f"{eid}->{recipient}"]}
+        # more than one option: the recipient decides, so a war behind it is not at once
+        choice = self.at_once and sum(key == "option" for key, _ in body) > 1
         for key, val in body:
+            if key == "option" and choice:
+                continue
             if key in ("option", "immediate", "after") and isinstance(val, list):
                 self.run(val, [recipient], inner, depth + 1)
 
@@ -451,10 +462,10 @@ class OpenSet:
         return "fixed gate only" if self.gate["tags"] or self.gate["states"] else "no gate"
 
 
-def war_victims(game: Game, fid: str) -> tuple:
+def war_victims(game: Game, fid: str, at_once: bool = False) -> tuple:
     """(scan, targets the focus country itself gets a war goal on or attacks, own tags)."""
     body = game.focuses[fid]
-    scan = Scan(game)
+    scan = Scan(game, at_once)
     for key, val in body:
         if key in ("completion_reward", "select_effect") and isinstance(val, list):
             scan.run(val, ["self"], {"root": "self", "from": "self", "path": []})
