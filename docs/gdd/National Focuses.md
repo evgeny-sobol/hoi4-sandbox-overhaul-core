@@ -163,32 +163,40 @@ Use `+available:` if the vanilla focus has no `available` block.
 
 **War or no war.** A war goal gate and the war weights (war support, antagonism, rivalry, betrayal) belong to a focus whose reward brings a war. A peaceful focus has neither: it takes the cooperation pattern towards its partner, or no diplomacy modifier when it has none. A reward that is hostile without a war goal (a claim, an annexation, an embargo, a condemnation, support of an enemy, an unlocked war decision, a partner that may declare war on us) is outside this rule and keeps what it has. `check_acceptance_static.py` (check 15) reads every reward and fails on a war goal gate or a war weight where there is no war; its `NO_WAR_EXEMPT` lists the hostile rewards and the wars the reading does not see, each with the reason. A reward with `will_lead_to_war_with` counts as a war. The check does not look at the rival gate.
 
-**Our own hierarchy is no friend to take from.** The game counts a subject, the overlord and a fellow subject as allies, so the war goal gate would open to a Treacherous leader only. A focus that is hostile without a war goal and aims at one of the three - it annexes a subject or a fellow subject, or sets us free from the overlord - has no gate and no betrayal factor towards it. For an own subject there is no war support, antagonism or rivalry either, the land is ours already; towards an overlord they stay, because it may answer with a war, and towards a fellow subject they stay too. Where the same focus can also act on a country outside the hierarchy, gate and weights apply to that case alone: `sandbox_is_outside_hierarchy_of_PREV` (THIS = target) tests the relation, never the tag:
+**Our own hierarchy is no friend.** The game counts a subject, the overlord and a fellow subject as allies. For a focus they are not friends (decided 2026-12-26): none of them closes a war focus at any Honor, and the AI counts no attack on them as betrayal. This is part of the shared rule, so it holds for every war focus:
+- `wargoal_allowed_for` skips the whole test for them (`sandbox_is_hierarchy_of_PREV` / `_ROOT`, THIS = target), so no unmet line names them.
+- `is_friend_of_PREV` and `is_betrayal_target_of_ROOT` are false for them. A weight that reads the owners of a list uses `is_foreign_friend_of_ROOT`, never `is_friend_of_ROOT`; `check_acceptance_static.py` (check 17) fails on it.
+- Only the relation to the focus country counts: a subject of another member of our faction is still an ally. Faction members, guaranteed countries and pact partners outside the hierarchy stay under the Honor bands.
+- Readers that are not focuses still count the hierarchy as friends: the casus belli decision on a rival (`sandbox_can_PREV_press_casus_on_THIS`), the Honor charge for justifying, the rivalry update and the rival scorers.
+- The game's own conditions of a focus are not changed, so the overlord can still close a focus that requires us to be outside its faction, for example `PHI_traitors_back_home` (USA), `SAF_get_rid_of_the_british` (ENG, Rt56), `PAL_avenge_sykes_picot` (ENG must not be allied to PAL, Rt56) and `RAJ_nothing_personal` (one of ENG, AST, BRM, SAF, CAN and NZL must be neither our subject nor in our faction).
+
+**Weights towards the own hierarchy.** A focus that is hostile without a war goal and aims at one of the three - it annexes a subject or a fellow subject, or sets us free from the overlord - has no gate. For an own subject there is no war support, antagonism or rivalry either, the land is ours already; towards an overlord they stay, because it may answer with a war, and towards a fellow subject they stay too. Where the same focus can also act on a country outside the hierarchy, `sandbox_is_outside_hierarchy_of_PREV` (THIS = target) limits those weights to that case. It tests the relation, never the tag:
 ```
     available:
-      if $INS->sandbox_is_outside_hierarchy_of_PREV():
-        INS->can_PREV_get_wargoal_on_THIS()
+      INS->can_PREV_get_wargoal_on_THIS()
     ai_will_do:
       +modifier:
-        $ai_betrayal_modifier_vs($INS)
+        $ai_antagonism_modifier($INS)
         $INS->sandbox_is_outside_hierarchy_of_PREV()
+      +modifier:
+        $ai_betrayal_modifier_vs($INS)
 ```
 
-| Focus                                                                       | Target             | Gate                                |
-|-----------------------------------------------------------------------------|--------------------|-------------------------------------|
-| `CZE_integrate_lost_territories`, `MEX_focus_redeem_aztlan`                 | own subject        | none                                |
-| `POL_the_national_commonwealth`, `GRE_making_use_of_our_islands` (vanilla)  | own subject        | none                                |
-| `MAN_tsr_the_new_beiyang_government`, `MAN_tsr_zhao_shangzhis_coup`         | own subject        | none                                |
-| `MAN_tsr_vassalize_mengukuo`, `MAN_vassalize_mengukuo`                      | fellow subject     | none                                |
-| `AST_under_the_rule_of_canberra`                                            | subjects of ENG    | none                                |
-| `POL_com_independence`, `POL_declare_independence`                          | own overlord       | none                                |
-| `RAJ_swaraj`                                                                | ENG                | while ENG is outside our hierarchy  |
-| `HOL_continue_the_war_in_batavia`, `..._taog`                               | INS                | while INS is outside our hierarchy  |
-| `LIT_POL_union`, `LIT_restore_order`                                        | POL                | while POL is outside our hierarchy  |
-| `GRE_making_use_of_our_islands` (Rt56)                                      | CYP                | while CYP is outside our hierarchy  |
-| `EST_form_scandinavia`                                                      | NOR, SWE, DEN, FIN | FIN, a faction member, not subject  |
+| Focus                                                                      | Target             | Gate and weights                                 |
+|----------------------------------------------------------------------------|--------------------|--------------------------------------------------|
+| `CZE_integrate_lost_territories`, `MEX_focus_redeem_aztlan`                | own subject        | no gate                                          |
+| `POL_the_national_commonwealth`, `GRE_making_use_of_our_islands` (vanilla) | own subject        | no gate                                          |
+| `MAN_tsr_the_new_beiyang_government`, `MAN_tsr_zhao_shangzhis_coup`        | own subject        | no gate                                          |
+| `MAN_tsr_vassalize_mengukuo`, `MAN_vassalize_mengukuo`                     | fellow subject     | no gate                                          |
+| `AST_under_the_rule_of_canberra`                                           | subjects of ENG    | no gate                                          |
+| `POL_com_independence`, `POL_declare_independence`                         | own overlord       | no gate                                          |
+| `RAJ_swaraj`                                                               | ENG                | gate; weights stay towards ENG                   |
+| `HOL_continue_the_war_in_batavia`, `..._taog`                              | INS                | gate; weights while INS is outside our hierarchy |
+| `LIT_POL_union`, `LIT_restore_order`                                       | POL                | gate; weights while POL is outside our hierarchy |
+| `GRE_making_use_of_our_islands` (Rt56)                                     | CYP                | gate; weights while CYP is outside our hierarchy |
+| `EST_form_scandinavia`                                                     | NOR, SWE, DEN, FIN | FIN, a faction member, not subject               |
 
-Focuses that lead to war against a **friend** (ally, guarantor, or non-aggression-pact partner; `$is_friend_of()`) are **betrayal focuses**. Never gate them with `is_honored_leader(no)` directly: it ignores the Honor tiers. Two macros in `macros.hml` carry the AI side (`docs/gdd/Honor System.md`, "AI weighting"); the factor is `clamp((25 - honor) / 125, 0, 1)`, so a Treacherous AI betrays at full weight and an Inglorious AI near 25 almost never does. Declared scenario enemies (`scenario_enemies[]`, `docs/gdd/Scenarios.md`) are exempt from both the Honor gate and the single-target betrayal factor. A focus whose targets are not friends is unaffected because the trigger fails and the modifier does not apply:
+Focuses that lead to war against a **friend** (ally, guarantor, or non-aggression-pact partner outside our own hierarchy; `is_friend_of_PREV`) are **betrayal focuses**. Never gate them with `is_honored_leader(no)` directly: it ignores the Honor tiers. Two macros in `macros.hml` carry the AI side (`docs/gdd/Honor System.md`, "AI weighting"); the factor is `clamp((25 - honor) / 125, 0, 1)`, so a Treacherous AI betrays at full weight and an Inglorious AI near 25 almost never does. Declared scenario enemies (`scenario_enemies[]`, `docs/gdd/Scenarios.md`) are exempt from both the Honor gate and the single-target betrayal factor. A focus whose targets are not friends is unaffected because the trigger fails and the modifier does not apply:
 
 ```
 macro ai_betrayal_modifier():
@@ -205,7 +213,7 @@ macro ai_betrayal_modifier_vs(_tag_):
 
 The Honor penalty itself is never written in the focus block. Vanilla focuses remove pacts with their own `diplomatic_relation`, which the include cannot replace; the -50 is charged by `on_declare_war` through the weekly snapshot and the 6-month dropped-obligation window (`docs/gdd/Honor System.md`, "Honor losses"). Only sandbox-authored focuses that remove a pact use `$break_non_aggression_pact_with($TAG)`, which applies `$add_honor(-50)` directly. Wars on guaranteed countries and faction exits are likewise charged by on_actions.
 
-**Antagonism** with *single* country (for focus leading to wars). `can_PREV_get_wargoal_on_THIS` is Honor-tiered (see `docs/gdd/Honor System.md`): a NAP requires Inglorious or worse, a guarantee Dishonorable or worse, a faction ally Treacherous; a non-friend or a declared scenario enemy is always allowed, and so is the country itself.
+**Antagonism** with *single* country (for focus leading to wars). `can_PREV_get_wargoal_on_THIS` is Honor-tiered (see `docs/gdd/Honor System.md`): a NAP requires Inglorious or worse, a guarantee Dishonorable or worse, a faction ally Treacherous; a non-friend or a declared scenario enemy is always allowed, and so are the country itself, its subjects, its overlord and its fellow subjects.
 ```
     available:
       $TAG->can_PREV_get_wargoal_on_THIS()
@@ -285,7 +293,7 @@ Every `$ai_antagonism_modifier` and every multi-target `antagonism = ...` block 
         $ai_betrayal_modifier()
         any_other_country:
           THIS in ROOT.focus_targets[]
-          is_friend_of_ROOT()
+          is_foreign_friend_of_ROOT()
 ```
 
 If there is only one possible owner, a single `var:focus_targets[0]->can_PREV_get_wargoal_on_THIS()` is enough. Use `+available:` if the vanilla focus has no `available` block. State-owner focuses take rivalry into account through opinion only; a rivalry factor over dynamic targets is a follow-up (`docs/gdd/Rivals System.md`, "Out of scope").
@@ -346,7 +354,7 @@ sandbox_war_friend_<focus>:
 - Keep `tooltip(...)`: without it the unmet line prints the raw condition.
 - The blocks are scripted triggers because an `.include` reads a `name:` line as a path into an existing block.
 - Where the reward itself skips every kind of friend (ally, guaranteed country, non-aggression pact), leave the gate out.
-- An ally includes a subject. A reward that skips faction members, guaranteed countries and pact partners but not subjects keeps its gate.
+- The own hierarchy passes every gate, so a reward that skips faction members, guaranteed countries and pact partners leaves a gate nobody to block.
 - The set is whatever the reward attacks in the end: through events (a demand with a war goal on refusal), scripted effects and arrays as much as in the focus block. Where the reward attacks a fixed tag while it exists and an open set otherwise, gate each under its own condition.
 - Exception: a reward, or a branch of it, that only offers something to the own allies or subjects and gives a war goal on a refusal has no gate (`BUL_the_unification_of_the_balkans`, the subject branch of `GER_fate_of_czechoslovakia`). Where the same focus also gives a war goal at once (`EST_baltic_unification`, `PRC_allow_autonomous_regions`), its gate and AI weights look only at the countries that get it, by the limit of that branch: the allies that only get the offer do not close the focus and do not count in the weights, and the focus country itself is never a target.
 - A reward that aims at friends on purpose (`GER_the_end_to_fascist_europe`, `JAP_strike_down_the_enemy_of_the_people`) follows the same rule, so it opens at the Honor band of the friends it attacks.
@@ -359,7 +367,7 @@ A focus that names fixed tags under a limit (a government, not at war) keeps the
 
 **Every war goal at once has a gate.** A focus whose reward gives a war goal or declares war without anybody's choice - in the focus block, its scripted effects, or an event through its `immediate` block or its only option - is closed while one of its current targets is a friend the Honor band does not allow it to attack. The gate and the AI weights follow the kind of target above: fixed tags take the full pattern, owners of listed states war support and the betrayal factor. A war goal that follows a demand or an offer the other side may answer (a tooltip, an event with several options) is not at once. A saved event target (`event_target:UK_INDIA`) is tested in that scope, under `has_event_target` where it may be unset, and takes war support and the betrayal factor: it is not a fixed tag. Where the reward runs under a condition (a target's government, ownership of a state, a DLC), the gate and the betrayal test repeat it. There is no gate where the only target is the own subject, overlord or breakaway, the war is the own civil war or a war of independence, or the focus is never available. `check_acceptance_static.py` (check 16) fails on every other focus that goes to war at once without a gate, and lists those exceptions with the reason.
 
-**The focus country is never its own target.** The game counts a country as its own ally, so a friend test on the own tag is always true and the betrayal factor always applies: the weight is 0 from Honor 25 up and reduced below it; its own power would count among the targets, and its opinion of itself would shift the mean. No weight therefore names the country that takes the focus, even where the focus is also about it: no opinion term, no `$force_assessment_target_into`, no `$rivalry_vs_into`, no friend test. In a tree that several countries take, the line per tag stays and the country is skipped when the focus runs: `is_friend_of_PREV` (through `$is_other_friend_of`) is false for the country itself, `$force_assessment_target_into` skips it, and a mean opinion is built with `$antagonism_into_other($TAG)` between `$limited_antagonism_init()` and `$limited_antagonism_finish(antagonism)`, or with `$cooperation_into_other($TAG)` between `$limited_cooperation_init()` and `$limited_cooperation_finish(cooperation)`. `$is_friend_of()` (`ROOT` / `FROM`) still counts a country as its own friend, because the rivalry update relies on that for a rival at war with us. `check_acceptance_static.py` (check 14) fails on a weight that names the only country of a tree and on a missing guard.
+**The focus country is never its own target.** The game counts a country as its own ally, so a friend test on the own tag is always true and the betrayal factor always applies: the weight is 0 from Honor 25 up and reduced below it; its own power would count among the targets, and its opinion of itself would shift the mean. No weight therefore names the country that takes the focus, even where the focus is also about it: no opinion term, no `$force_assessment_target_into`, no `$rivalry_vs_into`, no friend test. In a tree that several countries take, the line per tag stays and the country is skipped when the focus runs: `is_friend_of_PREV` (through `$is_foreign_friend_of`) is false for the country itself and its hierarchy, `$force_assessment_target_into` skips it, and a mean opinion is built with `$antagonism_into_other($TAG)` between `$limited_antagonism_init()` and `$limited_antagonism_finish(antagonism)`, or with `$cooperation_into_other($TAG)` between `$limited_cooperation_init()` and `$limited_cooperation_finish(cooperation)`. `$is_friend_of()` (`ROOT` / `FROM`) still counts a country as its own friend, and the hierarchy too, because the rivalry update relies on that for a rival at war with us. `check_acceptance_static.py` (check 14) fails on a weight that names the only country of a tree and on a missing guard.
 
 **Antagonism** with a *tag alias*. Some tags used by vanilla focus trees are not countries but aliases from `common/country_tag_aliases/tag_aliases.txt` (`SPA`, `SPB`, `SPC`, `SPD`, `VIC`, `SOU`, `SOB`, `SOS`, `SOT`, `SOP`, `BUF`, `BUZ`, `FGR`, `FNO`, `MOT`, `RDS`, `RSI`, `SB1`-`SB4`). An alias resolves to a country only while its trigger holds (e.g. `SOS` is the Stalinist half of a Soviet civil war); otherwise it is `None`, and entering it as a scope (`$SOS->...`) logs `Invalid Scope` in `error.log` every time the block is evaluated. Ordinary tags are safe even when the country does not exist on the map. For aliases, never enter the scope unguarded:
 ```

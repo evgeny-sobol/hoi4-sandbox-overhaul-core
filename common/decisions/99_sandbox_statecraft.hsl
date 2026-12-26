@@ -219,11 +219,11 @@ sandbox_statecraft:
       custom_effect_tooltip(LocKey_statecraft_declare_tt)
       sandbox_rival_lever_declare()
 
-  # 75 PP and 60 days to turn a Feud into a casus belli. The Honor gate is
-  # `can_PREV_get_wargoal_on_THIS`, the same tiered test every betrayal focus
-  # uses: a NAP partner needs Inglorious or worse, a guaranteed country
-  # Dishonorable or worse, a faction ally Treacherous, and a declared scenario
-  # enemy passes unconditionally (the documented exemption).
+  # 75 PP and 60 days to turn a Feud into a casus belli. The Honor gate has
+  # the tiers of a betrayal focus: a NAP partner needs Inglorious or worse, a
+  # guaranteed country Dishonorable or worse, a faction ally Treacherous, and a
+  # declared scenario enemy passes unconditionally (the documented exemption).
+  # Unlike a focus, it keeps the tiers inside our own hierarchy.
   #
   # The wargoal lands in `remove_effect`, not on the click: the 60 days are the
   # ultimatum, and cancelling the timer means no wargoal. No `days_re_enable`
@@ -243,7 +243,7 @@ sandbox_statecraft:
       is_ai(no)
       FROM->NOT->tag(ROOT)
       $is_feud(FROM)
-      FROM->can_PREV_get_wargoal_on_THIS()
+      FROM->sandbox_can_PREV_press_casus_on_THIS()
     complete_effect:
       custom_effect_tooltip(LocKey_statecraft_casus_belli_tt)
     remove_effect:

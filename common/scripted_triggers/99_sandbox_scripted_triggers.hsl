@@ -13,8 +13,8 @@ is_sandbox_census_country:
     tag(FIN)
     tag(HUN)
 
-# May the attacker take a war goal on THIS? The rule is in macros.hml,
-# `wargoal_allowed_for`. PREV = attacker; ROOT = attacker for a test made
+# May a focus of the attacker take a war goal on THIS? The rule is in
+# macros.hml, `wargoal_allowed_for`. PREV = attacker; ROOT = attacker for a test made
 # inside a state scope, where PREV is the state.
 can_PREV_get_wargoal_on_THIS:
   $wargoal_allowed_for(PREV)
@@ -24,10 +24,24 @@ can_PREV_get_wargoal_on_THIS:
 sandbox_can_ROOT_get_wargoal_on_THIS:
   $wargoal_allowed_for(ROOT)
 
+# The war goal a player presses on a Feud rival, decision
+# `sandbox_press_casus_belli`: the same Honor bands without the exemption of
+# the own hierarchy, which is for focuses only. PREV = attacker.
+sandbox_can_PREV_press_casus_on_THIS:
+  if not tag(PREV):
+    OR:
+      THIS in PREV.scenario_enemies[]
+      sandbox_is_any_friend_of_PREV(no)
+      $wargoal_band_allowed_for(PREV)
+
+sandbox_is_any_friend_of_PREV:
+  $is_other_friend_of(PREV)
+
 # THIS is a friend of ROOT that a betrayal focus of ROOT can hit: the AI
 # weighs its Honor. Declared scenario enemies are no betrayal.
 is_betrayal_target_of_ROOT:
   not tag(ROOT)
+  not sandbox_is_hierarchy_of_ROOT()
   is_friend_of_ROOT()
   not THIS in ROOT.scenario_enemies[]
 
@@ -102,18 +116,30 @@ has_enemy_ideology_with_PREV:
         has_government(communism)
 
 is_friend_of_PREV:
-  $is_other_friend_of(PREV)
+  $is_foreign_friend_of(PREV)
 
-# THIS = a country a focus aims at, PREV = the focus country. An existing
-# country outside our own hierarchy: not our subject, not our overlord and not a
-# subject of the same overlord. The game counts all three as allies, so a focus
-# on them asks for no war goal band and is no betrayal
-# (docs/gdd/National Focuses.md, ticket scenario-engine-regressions/84).
+# Our own hierarchy: our subject, our overlord or another subject of the same
+# overlord. The game counts all three as allies, but a focus on them asks for
+# no war goal band and is no betrayal (docs/gdd/National Focuses.md, tickets
+# scenario-engine-regressions/84 and 85). THIS = the country a focus aims at;
+# the suffix says where the focus country is.
+sandbox_is_hierarchy_of_PREV:
+  OR:
+    is_subject_of(PREV)
+    PREV->is_subject_of(PREV)
+    sandbox_is_fellow_subject_of_PREV()
+
+sandbox_is_hierarchy_of_ROOT:
+  OR:
+    is_subject_of(ROOT)
+    ROOT->is_subject_of(PREV)
+    sandbox_is_fellow_subject_of_ROOT()
+
+# An existing country outside our own hierarchy, PREV = the focus country. For
+# the weights that count a named target as somebody to fight.
 sandbox_is_outside_hierarchy_of_PREV:
   exists(yes)
-  not is_subject_of(PREV)
-  not PREV->is_subject_of(PREV)
-  not sandbox_is_fellow_subject_of_PREV()
+  not sandbox_is_hierarchy_of_PREV()
 
 sandbox_is_fellow_subject_of_PREV:
   is_subject(yes)
@@ -121,8 +147,20 @@ sandbox_is_fellow_subject_of_PREV:
     PREV.PREV:
       is_subject_of(PREV)
 
+sandbox_is_fellow_subject_of_ROOT:
+  is_subject(yes)
+  overlord:
+    ROOT:
+      is_subject_of(PREV)
+
 is_friend_of_ROOT:
   $is_friend_of(ROOT)
+
+# `is_friend_of_ROOT` for the weights of a focus: the own hierarchy is no
+# betrayal. A caller outside a focus uses `is_friend_of_ROOT`.
+is_foreign_friend_of_ROOT:
+  is_friend_of_ROOT()
+  not sandbox_is_hierarchy_of_ROOT()
 
 is_friend_of_FROM:
   $is_friend_of(FROM)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard: the iteration-2 invariants that compile clean when broken (issue 10).
 
-Sixteen checks, each one asserting a decision recorded in an ADR or the spec:
+Seventeen checks, each one asserting a decision recorded in an ADR or the spec:
 
 1. ADR-0010: zero `*.gui` files in the mod (no `interface/` overrides, no
    `scripted_gui` panels). A `.gui` copy silently couples both mods to upstream
@@ -64,6 +64,10 @@ Sixteen checks, each one asserting a decision recorded in an ADR or the spec:
     without anybody's choice: a tooltip, or an option of an event that has more
     than one, is not. NO_GATE_EXEMPT lists, with the reason, the rewards that
     attack nobody a gate would be asked about.
+17. Ticket scenario-engine-regressions/85: an own subject, the overlord and a
+    fellow subject close no war focus and are no betrayal. The shared war goal
+    gate and the friend tests of the focus weights carry the exemption, and no
+    focus include calls a friend test that lacks it.
 
 Usage:
     check_acceptance_static.py [mod_dir ...] [--self-test]
@@ -550,8 +554,8 @@ def own_target_problems(mod: pathlib.Path, roots: list[pathlib.Path] | None = No
     for rel, head, guard in (
             ("common/macros.hml", "macro force_assessment_target_into(_tag_):", "not tag(_tag_)"),
             ("common/scripted_triggers/99_sandbox_scripted_triggers.hsl", "is_friend_of_PREV:",
-             "$is_other_friend_of(PREV)"),
-            ("common/macros.hml", "macro is_other_friend_of(_country_):", "not tag(_country_)")):
+             "$is_foreign_friend_of(PREV)"),
+            ("common/macros.hml", "macro is_foreign_friend_of(_country_):", "not tag(_country_)")):
         path = mod / rel
         body = path.read_text(encoding="utf-8-sig") if path.exists() else ""
         block = re.search(rf"(?ms)^{re.escape(head)}\n(.*?)(?=^\S|\Z)", body)
@@ -676,6 +680,51 @@ def ungated_war_problems(mod: pathlib.Path, roots: list[pathlib.Path] | None = N
     return problems
 
 
+TRIGGERS = "common/scripted_triggers/99_sandbox_scripted_triggers.hsl"
+# What carries the exemption of the own hierarchy: (file, block header, text the
+# block must hold).
+HIERARCHY_RULE = (
+    ("common/macros.hml", "macro wargoal_allowed_for(_attacker_):",
+     "not sandbox_is_hierarchy_of_{_attacker_}()"),
+    ("common/macros.hml", "macro is_foreign_friend_of(_country_):",
+     "not sandbox_is_hierarchy_of_{_country_}()"),
+    (TRIGGERS, "is_friend_of_PREV:", "$is_foreign_friend_of(PREV)"),
+    (TRIGGERS, "is_betrayal_target_of_ROOT:", "not sandbox_is_hierarchy_of_ROOT()"),
+    (TRIGGERS, "is_foreign_friend_of_ROOT:", "not sandbox_is_hierarchy_of_ROOT()"),
+    (TRIGGERS, "sandbox_is_hierarchy_of_PREV:", "is_subject_of(PREV)"),
+    (TRIGGERS, "sandbox_is_hierarchy_of_PREV:", "PREV->is_subject_of(PREV)"),
+    (TRIGGERS, "sandbox_is_hierarchy_of_PREV:", "sandbox_is_fellow_subject_of_PREV()"),
+    (TRIGGERS, "sandbox_is_hierarchy_of_ROOT:", "is_subject_of(ROOT)"),
+    (TRIGGERS, "sandbox_is_hierarchy_of_ROOT:", "ROOT->is_subject_of(PREV)"),
+    (TRIGGERS, "sandbox_is_hierarchy_of_ROOT:", "sandbox_is_fellow_subject_of_ROOT()"),
+)
+# Friend tests without the exemption: in a focus they count the own subject or
+# overlord as a friend.
+STRICT_FRIEND = re.compile(r"\b(?:is_friend_of_(?:ROOT|FROM)|sandbox_is_any_friend_of_PREV|"
+                           r"sandbox_can_PREV_press_casus_on_THIS)\b|\$is_(?:other_)?friend_of\(")
+
+
+def hierarchy_problems(mod: pathlib.Path) -> list[str]:
+    def live(path: pathlib.Path) -> str:
+        return "\n".join(line.split("#")[0].rstrip()
+                         for line in path.read_text(encoding="utf-8-sig").splitlines())
+
+    out = []
+    for rel, header, needed in HIERARCHY_RULE:
+        path = mod / rel
+        block = path.is_file() and re.search(
+            rf"(?ms)^{re.escape(header)}\n(.*?)(?=^\S|\Z)", live(path))
+        if not block or not re.search(rf"(?<![\w>]){re.escape(needed)}", block.group(1)):
+            out.append(f"{mod.name}: {rel} '{header}' lacks '{needed}'")
+    for path in sorted((mod / "common/national_focus").glob("*.include")):
+        for no, line in enumerate(live(path).splitlines(), 1):
+            found = STRICT_FRIEND.search(line)
+            if found:
+                out.append(f"{mod.name}: {path.name}:{no} {found.group(0)} counts the own "
+                           "subject or overlord as a friend")
+    return out
+
+
 CHECKS = (
     ("gui", gui_problems),
     ("targeted_modifier", targeted_modifier_problems),
@@ -693,6 +742,7 @@ CHECKS = (
     ("own_target", own_target_problems),
     ("no_war", no_war_problems),
     ("ungated_war", ungated_war_problems),
+    ("hierarchy", hierarchy_problems),
 )
 CHECKS_BY_NAME = dict(CHECKS)
 
@@ -735,6 +785,13 @@ def fixture(root: pathlib.Path, name: str) -> pathlib.Path:
             f"    name(sandbox_{arc}_2_a)\n    $sandbox_submit_state(T, 1)\n"
             f"  option:\n    name(sandbox_{arc}_2_b)\n    $create_wargoal(PREV, topple_government)\n",
             encoding="utf-8")
+    for rel in sorted({rule[0] for rule in HIERARCHY_RULE}):
+        blocks: dict[str, str] = {}
+        for _, header, needed in (rule for rule in HIERARCHY_RULE if rule[0] == rel):
+            blocks[header] = blocks.get(header, "") + f"  {needed}\n"
+        (mod / rel).parent.mkdir(parents=True, exist_ok=True)
+        (mod / rel).write_text("".join(f"{h}\n{body}\n" for h, body in blocks.items()),
+                               encoding="utf-8")
     return mod
 
 
@@ -801,6 +858,22 @@ def negative_self_test() -> int:
         broken("join_gate", "join_add_after", scorer(leader, war, "add(5); x()"))
         broken("join_gate", "join_commented",
                scorer(war, "factor(0); # is_faction_leader(yes)"))
+
+        def edit(rel: str, old: str, new: str):
+            def mutate(m: pathlib.Path) -> None:
+                p = m / rel
+                text = p.read_text(encoding="utf-8")
+                assert old in text, (rel, old)
+                p.write_text(text.replace(old, new), encoding="utf-8")
+            return mutate
+
+        broken("hierarchy", "hierarchy_gate",
+               edit("common/macros.hml", "not sandbox_is_hierarchy_of_{_attacker_}()", ""))
+        broken("hierarchy", "hierarchy_betrayal",
+               edit(TRIGGERS, "not sandbox_is_hierarchy_of_ROOT()", ""))
+        broken("hierarchy", "hierarchy_fellow",
+               edit(TRIGGERS, "sandbox_is_fellow_subject_of_PREV()", ""))
+        broken("hierarchy", "hierarchy_strict_focus", add_self_target("is_friend_of_ROOT()"))
 
         broken("gui", "gui", add_gui)
         broken("targeted_modifier", "targeted_modifier", add_targeted)
@@ -875,9 +948,9 @@ def negative_self_test() -> int:
             "common/macros.hml":
                 "macro force_assessment_target_into(_tag_):\n"
                 "  if country_exists(_tag_) and not tag(_tag_):\n    y()\n"
-                "macro is_other_friend_of(_country_):\n  not tag(_country_)\n",
+                "macro is_foreign_friend_of(_country_):\n  not tag(_country_)\n",
             "common/scripted_triggers/99_sandbox_scripted_triggers.hsl":
-                "is_friend_of_PREV:\n  $is_other_friend_of(PREV)\n",
+                "is_friend_of_PREV:\n  $is_foreign_friend_of(PREV)\n",
         }
 
         def own_target(label: str, weight: str, expected: bool, broken_guard: str = "") -> None:
@@ -908,7 +981,7 @@ def negative_self_test() -> int:
                    "$ai_antagonism_modifier($TAG)", expected=False)
         for label, guard in (("force_guard", "and not tag(_tag_)"),
                              ("friend_guard", "not tag(_country_)"),
-                             ("trigger_guard", "$is_other_friend_of(PREV)")):
+                             ("trigger_guard", "$is_foreign_friend_of(PREV)")):
             own_target(label, "y()", expected=True, broken_guard=guard)
 
         def no_war(label: str, reward: str, line: str, expected: bool, extra: str = "") -> None:

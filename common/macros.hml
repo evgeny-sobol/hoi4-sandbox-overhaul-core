@@ -391,11 +391,25 @@ macro is_friend_of(_country_):
       has_non_aggression_pact_with(_country_)
 
 # `is_friend_of` that is false for the country itself, which the game counts as
-# its own ally. For the weights of a focus: it is never its own target.
+# its own ally. For the player's casus belli on a rival; the focuses use
+# `is_foreign_friend_of`.
 macro is_other_friend_of(_country_):
   custom_override_tooltip:
     tooltip(LocKey_is_friend_of_{_country_}_tt)
     not tag(_country_)
+    OR:
+      is_ally_with(_country_)
+      is_guaranteed_by(_country_)
+      has_non_aggression_pact_with(_country_)
+
+# `is_other_friend_of` that is false inside the country's own hierarchy too: an
+# own subject, the overlord or a fellow subject is no betrayal (docs/gdd/
+# National Focuses.md, ticket scenario-engine-regressions/85).
+macro is_foreign_friend_of(_country_):
+  custom_override_tooltip:
+    tooltip(LocKey_is_friend_of_{_country_}_tt)
+    not tag(_country_)
+    not sandbox_is_hierarchy_of_{_country_}()
     OR:
       is_ally_with(_country_)
       is_guaranteed_by(_country_)
@@ -869,31 +883,38 @@ macro can_get_wargoal_on(_tag_):
     not country_exists(_tag_)
     _tag_->can_PREV_get_wargoal_on_THIS()
 
+# The Honor bands of a friend, one OR branch per relation. Defined before
+# `wargoal_allowed_for`, which uses it: a macro is expanded top-down.
+macro wargoal_band_allowed_for(_attacker_):
+  AND:
+    is_ally_with(_attacker_)
+    _attacker_->is_treacherous_leader()
+  AND:
+    not is_ally_with(_attacker_)
+    is_guaranteed_by(_attacker_)
+    _attacker_->is_dishonorable_leader()
+  AND:
+    not is_ally_with(_attacker_)
+    not is_guaranteed_by(_attacker_)
+    has_non_aggression_pact_with(_attacker_)
+    _attacker_->is_honored_leader(no)
+
 # The one body of `can_PREV_get_wargoal_on_THIS` and
 # `sandbox_can_ROOT_get_wargoal_on_THIS`: THIS = target, _attacker_ = would-be
 # attacker. Required Honor band depends on the relation: NAP -> Inglorious or
 # worse, guarantee -> Dishonorable or worse, faction -> Treacherous.
-# Non-friends are always allowed.
+# Non-friends are always allowed, and so is the attacker's own hierarchy: its
+# subject, its overlord and a fellow subject (ticket
+# scenario-engine-regressions/85).
 macro wargoal_allowed_for(_attacker_):
   # A country never blocks its own focus: land of its own puts it in a list
   # of owners. An `if`, not one more OR branch, so no unmet line names it.
-  if not tag(_attacker_):
+  if not tag(_attacker_) and not sandbox_is_hierarchy_of_{_attacker_}():
     OR:
       # Declared scenario enemies never need a band (docs/gdd/Scenarios.md).
       THIS in _attacker_.scenario_enemies[]
       is_friend_of_{_attacker_}(no)
-      AND:
-        is_ally_with(_attacker_)
-        _attacker_->is_treacherous_leader()
-      AND:
-        not is_ally_with(_attacker_)
-        is_guaranteed_by(_attacker_)
-        _attacker_->is_dishonorable_leader()
-      AND:
-        not is_ally_with(_attacker_)
-        not is_guaranteed_by(_attacker_)
-        has_non_aggression_pact_with(_attacker_)
-        _attacker_->is_honored_leader(no)
+      $wargoal_band_allowed_for(_attacker_)
 
 macro ai_high_tyranny_tilt():
   f = 1 + mtth:high_tyranny_factor
