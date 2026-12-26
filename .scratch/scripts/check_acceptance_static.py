@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard: the iteration-2 invariants that compile clean when broken (issue 10).
 
-Eleven checks, each one asserting a decision recorded in an ADR or the spec:
+Twelve checks, each one asserting a decision recorded in an ADR or the spec:
 
 1. ADR-0010: zero `*.gui` files in the mod (no `interface/` overrides, no
    `scripted_gui` panels). A `.gui` copy silently couples both mods to upstream
@@ -36,6 +36,10 @@ Eleven checks, each one asserting a decision recorded in an ADR or the spec:
 11. Ticket scenario-engine-regressions/78: a focus include tests `targets[0]` to
     `targets[n-1]` of an owner list, where n is what the mod's
     `sandbox_state_lists.hml` and the updater put into it.
+12. Ticket scenario-engine-regressions/79: `scenario_join_scorer` scores 0 for
+    a faction leader and for a country at war. Each gate is a modifier of its
+    own (two triggers in one modifier are an AND) and no `add` follows it,
+    which would lift the score above 0 again.
 
 Usage:
     check_acceptance_static.py [mod_dir ...] [--self-test]
@@ -414,6 +418,28 @@ def list_index_problems(mod: pathlib.Path) -> list[str]:
     return out
 
 
+SCORER = "common/scorers/country/99_sandbox_scorer.hsl"
+JOIN_GATES = ("is_faction_leader(yes)", "has_war(yes)")
+
+
+def join_gate_problems(mod: pathlib.Path) -> list[str]:
+    path = mod / SCORER
+    if not path.is_file():
+        return [f"{mod.name}: no {SCORER}"]
+    live = "\n".join(line.split("#")[0].rstrip()
+                     for line in path.read_text(encoding="utf-8").splitlines())
+    scorer = re.search(r"(?ms)^scenario_join_scorer:\n(.*?)(?=^\S|\Z)", live)
+    if not scorer:
+        return [f"{mod.name}: no scenario_join_scorer"]
+    modifiers = [[line.strip() for line in part.splitlines() if line.strip()]
+                 for part in re.split(r"(?m)^\s*modifier:$", scorer.group(1))[1:]]
+    last_add = max((i for i, body in enumerate(modifiers)
+                    if any(line.startswith("add(") for line in body)), default=-1)
+    return [f"{mod.name}: scenario_join_scorer does not end at 0 on {gate}"
+            for gate in JOIN_GATES
+            if ["factor(0)", gate] not in modifiers[last_add + 1:]]
+
+
 CHECKS = (
     ("gui", gui_problems),
     ("targeted_modifier", targeted_modifier_problems),
@@ -426,6 +452,7 @@ CHECKS = (
     ("self_target", self_target_problems),
     ("state_id", state_id_problems),
     ("list_index", list_index_problems),
+    ("join_gate", join_gate_problems),
 )
 CHECKS_BY_NAME = dict(CHECKS)
 
@@ -438,11 +465,23 @@ ARCS = ("nazi_germany", "fascist_italy", "militarist_japan",
         "soviet_west", "napoleonic_france", "monarchical_great_britain")
 
 
+def scorer_fixture(*modifiers: str) -> str:
+    return "scenario_join_scorer:\n  targets:\n    score:\n" + "".join(
+        "      modifier:\n" + "".join(f"        {line}\n" for line in body.split("; "))
+        for body in modifiers)
+
+
+CLEAN_SCORER = scorer_fixture("add(5); x()", "factor(0); is_faction_leader(yes)",
+                              "factor(0); has_war(yes)")
+
+
 def fixture(root: pathlib.Path, name: str) -> pathlib.Path:
     mod = root / name
     (mod / "common/scripted_effects").mkdir(parents=True, exist_ok=True)
     (mod / "common/ideas").mkdir(parents=True, exist_ok=True)
     (mod / "events").mkdir(parents=True, exist_ok=True)
+    (mod / SCORER).parent.mkdir(parents=True, exist_ok=True)
+    (mod / SCORER).write_text(CLEAN_SCORER, encoding="utf-8")
     (mod / CATALOG).write_text("\n".join(
         f"sandbox_fire_{a}_peak():\n  if x:\n    T:\n      country_event:\n        id(sandbox_{a}.2)\n"
         for a in ARCS), encoding="utf-8")
@@ -507,6 +546,20 @@ def negative_self_test() -> int:
         broken("self_target", "self_weight", add_self_target("$ai_antagonism_modifier($ROOT)"))
         broken("self_target", "self_mixed", add_self_target("$ai_rivalry_modifier_max($TUR, $PREV)"))
         broken("self_target", "self_rival", add_self_target("$ROOT in rivals[]"))
+
+        def scorer(*modifiers: str):
+            def mutate(m: pathlib.Path) -> None:
+                (m / SCORER).write_text(scorer_fixture(*modifiers), encoding="utf-8")
+            return mutate
+
+        leader, war = "factor(0); is_faction_leader(yes)", "factor(0); has_war(yes)"
+        broken("join_gate", "join_no_leader", scorer("add(5); x()", war))
+        broken("join_gate", "join_no_war", scorer("add(5); x()", leader))
+        broken("join_gate", "join_old", scorer("add(5); x()", "factor(0); has_war_with(FROM)"))
+        broken("join_gate", "join_and", scorer("factor(0); is_faction_leader(yes); has_war(yes)"))
+        broken("join_gate", "join_add_after", scorer(leader, war, "add(5); x()"))
+        broken("join_gate", "join_commented",
+               scorer(war, "factor(0); # is_faction_leader(yes)"))
 
         broken("gui", "gui", add_gui)
         broken("targeted_modifier", "targeted_modifier", add_targeted)
