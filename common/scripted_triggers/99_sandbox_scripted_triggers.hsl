@@ -104,6 +104,23 @@ has_enemy_ideology_with_PREV:
 is_friend_of_PREV:
   $is_other_friend_of(PREV)
 
+# THIS = a country a focus aims at, PREV = the focus country. An existing
+# country outside our own hierarchy: not our subject, not our overlord and not a
+# subject of the same overlord. The game counts all three as allies, so a focus
+# on them asks for no war goal band and is no betrayal
+# (docs/gdd/National Focuses.md, ticket scenario-engine-regressions/84).
+sandbox_is_outside_hierarchy_of_PREV:
+  exists(yes)
+  not is_subject_of(PREV)
+  not PREV->is_subject_of(PREV)
+  not sandbox_is_fellow_subject_of_PREV()
+
+sandbox_is_fellow_subject_of_PREV:
+  is_subject(yes)
+  overlord:
+    PREV.PREV:
+      is_subject_of(PREV)
+
 is_friend_of_ROOT:
   $is_friend_of(ROOT)
 
