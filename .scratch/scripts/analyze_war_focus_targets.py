@@ -246,6 +246,9 @@ class Scan:
                 continue
             if not isinstance(val, list):
                 continue
+            if key == "add_to_war":
+                self.other.append((key, stack[-1], self.scope(field(val, "enemy") or "?", stack, ctx)))
+                continue
             if key in ("annex_country", "set_autonomy", "diplomatic_relation", "add_opinion_modifier",
                        "add_ai_strategy", "give_guarantee", "reverse_add_opinion_modifier"):
                 who = field(val, "target") or field(val, "country") or field(val, "id") or "?"

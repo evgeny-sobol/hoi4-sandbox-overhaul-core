@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard: the iteration-2 invariants that compile clean when broken (issue 10).
 
-Fourteen checks, each one asserting a decision recorded in an ADR or the spec:
+Fifteen checks, each one asserting a decision recorded in an ADR or the spec:
 
 1. ADR-0010: zero `*.gui` files in the mod (no `interface/` overrides, no
    `scripted_gui` panels). A `.gui` copy silently couples both mods to upstream
@@ -53,6 +53,12 @@ Fourteen checks, each one asserting a decision recorded in an ADR or the spec:
     rivalry, friend test), except under a war filter, which excludes the focus
     country. In shared trees the two guards in core do it: `is_friend_of_PREV`
     is false for the country itself and `force_assessment_target_into` skips it.
+15. Ticket scenario-engine-regressions/83: a focus whose reward leads to no war
+    has no war goal gate and no war weight (war support, antagonism, rivalry,
+    betrayal). A war is what `analyze_war_focus_targets.py` reads from the reward
+    and its events, plus `will_lead_to_war_with` and `add_to_war`. NO_WAR_EXEMPT
+    lists, with the reason, the rewards that are hostile without a war goal and
+    those whose war the reading does not see.
 
 Usage:
     check_acceptance_static.py [mod_dir ...] [--self-test]
@@ -549,6 +555,83 @@ def own_target_problems(mod: pathlib.Path, roots: list[pathlib.Path] | None = No
     return problems
 
 
+WAR_GATE = re.compile(r"get_wargoal_on|sandbox_war_gate_")
+WAR_WEIGHT = re.compile(r"\$ai_war_support_modifier|antagonism|rivalry|\$ai_betrayal_modifier")
+NO_WAR_EXEMPT = {
+    # hostile without a war goal (ticket 83, group 3: not covered by the decision)
+    "ARG_anti_american_propaganda": "USA: propaganda",
+    "ARG_encourage_the_red_scare": "SOV: red scare",
+    "AST_reclaim_the_lost_territory": "NZL: demands to annex it",
+    "AST_the_swpa_menace": "JAP: boycott",
+    "AST_under_the_rule_of_canberra": "MAL, BRM: annexes them",
+    "AUS_invite_spanish_exiles": "SPA: takes in its exiles, opinion penalty",
+    "AUS_repeal_the_may_constitution": "GER: turns away from it, opinion penalty",
+    "CONGO_colonial_ambitions": "BEL: claims and war goals for Belgium",
+    "CZE_integrate_lost_territories": "SAX: annexes our own subject",
+    "ENG_benelux_intervention": "BEL, HOL: intervention, opinion penalty",
+    "ENG_embargo_germany": "GER: embargo",
+    "ENG_embargo_ussr": "SOV: embargo",
+    "ENG_the_british_communist_alternative": "SOV: turns the AI against it",
+    "EST_form_scandinavia": "NOR, SWE, DEN, FIN: annexes them",
+    "GRE_making_use_of_our_islands": "CYP: annexes it or takes a core there",
+    "GXC_rumors_of_deposition": "CHI: rumours against its leader",
+    "HOL_continue_the_war_in_batavia": "INS: annexes our own subject",
+    "HOL_continue_the_war_in_batavia_taog": "INS: annexes our own subject",
+    "ITA_balkan_ambition": "YUG, CRO, MNT: claims and ultimatum decisions",
+    "ITA_demand_balearic_islands_bba": "SPA: demands the islands",
+    "ITA_the_eastern_threat": "SOV: claims on its states",
+    "LIT_restore_order": "POL: takes states",
+    "MAN_tsr_the_new_beiyang_government": "MEN: annexes our fellow subject",
+    "MAN_tsr_vassalize_mengukuo": "MEN: annexes our fellow subject",
+    "MAN_tsr_zhao_shangzhis_coup": "MEN: annexes our fellow subject",
+    "MAN_vassalize_mengukuo": "MEN: annexes our fellow subject",
+    "MEX_focus_redeem_aztlan": "USA: takes cores and states",
+    "POL_the_national_commonwealth": "LIT: annexes our own subject",
+    "POR_refuse_the_naval_blockade": "ENG: refuses its blockade",
+    "RAJ_swaraj": "ENG: independence movement, opinion penalty",
+    "ROM_balkans_dominance": "BUL, HUN: ends the Balkan Pact ties",
+    "SIC_push_back_the_tibetans": "TIB: unlocks a border war",
+    "SOV_claims_in_baltic": "EST, LAT, LIT: claims and ultimatum decisions",
+    "SOV_prepare_a_war_with_japan": "JAP: unlocks a decision against its resource rights",
+    "SOV_the_threat_from_the_land_of_the_rising_sun": "JAP: supports China against it",
+    "SWE_strike_the_capitalist_beast_down": "GER, SOV: condemns both",
+    "USA_defense_of_the_pacific": "JAP: fortifies against it",
+    "uk_sanction_italy_focus": "ITA: embargo",
+    "uk_sanction_japan_focus": "JAP: embargo",
+    # the reward brings a war the reading does not see (group 2)
+    "BEL_join_axis": "joining GER's faction brings us into its war",
+    "SIA_the_phayap_army": "we join JAP's war against CHI",
+}
+
+
+def no_war_problems(mod: pathlib.Path, roots: list[pathlib.Path] | None = None) -> list[str]:
+    sys.path.insert(0, str(HERE))
+    import analyze_war_focus_targets as targets
+
+    game = targets.Game(mod, roots)
+    if not game.focuses:
+        return [f"{mod.name}: no focus tree was read"]
+    found: dict[str, str] = {}  # focus id -> first war gate or weight line
+    for path in sorted((mod / "common/national_focus").glob("*.include")):
+        fid = None
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            head = re.match(r"\s*[+\-]?\w*focus\[id\s*=\s*([^\]\s]+)\]", line)
+            code = line.split("#")[0].strip()
+            if head:
+                fid = head.group(1)
+            elif fid in game.focuses and (WAR_GATE.search(code) or WAR_WEIGHT.search(code)):
+                found.setdefault(fid, f"{path.stem} {fid} has no war in its reward: {code}")
+    problems = []
+    for fid, message in found.items():
+        if fid in NO_WAR_EXEMPT:
+            continue
+        scan = targets.war_victims(game, fid)[0]
+        if not (scan.wars or any(o[0] == "add_to_war" for o in scan.other)
+                or any(k == "will_lead_to_war_with" for k, _ in game.focuses[fid])):
+            problems.append(f"{mod.name}: {message}")
+    return problems
+
+
 CHECKS = (
     ("gui", gui_problems),
     ("targeted_modifier", targeted_modifier_problems),
@@ -564,6 +647,7 @@ CHECKS = (
     ("join_gate", join_gate_problems),
     ("war_set", war_set_problems),
     ("own_target", own_target_problems),
+    ("no_war", no_war_problems),
 )
 CHECKS_BY_NAME = dict(CHECKS)
 
@@ -625,7 +709,8 @@ def negative_self_test() -> int:
                 failures += 1
 
         for check, fn in CHECKS:
-            if check in ("economic_posture", "sync", "catalog", "focus_gate", "war_set", "own_target"):
+            if check in ("economic_posture", "sync", "catalog", "focus_gate", "war_set", "own_target",
+                         "no_war"):
                 continue  # subprocess/vanilla checks: proven below
             if fn(mod):
                 print(f"SELFTEST FAIL {check}: flagged the clean fixture")
@@ -780,6 +865,34 @@ def negative_self_test() -> int:
                              ("friend_guard", "not tag(_country_)"),
                              ("trigger_guard", "$is_other_friend_of(PREV)")):
             own_target(label, "y()", expected=True, broken_guard=guard)
+
+        def no_war(label: str, reward: str, line: str, expected: bool, extra: str = "") -> None:
+            nonlocal failures
+            base = root / "no_war" / label / "_sandbox"
+            (base / "common/national_focus").mkdir(parents=True)
+            (base / "common/national_focus/x.txt").write_text(
+                "focus_tree = { country = { modifier = { tag = TAG } } focus = { id = X "
+                + extra + " completion_reward = { " + reward + " } } }\n", encoding="utf-8")
+            (base / "common/national_focus/x.include").write_text(
+                f"  focus[id = X]:\n    available:\n      {line}\n", encoding="utf-8")
+            if bool(no_war_problems(base, [base])) != expected:
+                print(f"SELFTEST FAIL no_war: {label}")
+                failures += 1
+
+        peace = "SOV = { add_opinion_modifier = { target = ROOT modifier = x } }"
+        war = "create_wargoal = { target = SOV type = annex_everything }"
+        wargoal_gate = "$SOV->can_PREV_get_wargoal_on_THIS()"
+        no_war("cooperation", peace, "$not_rival_of_PREV($SOV)", expected=False)
+        no_war("gate", peace, wargoal_gate, expected=True)
+        no_war("alias_gate", peace, "$can_get_wargoal_on($SPD)", expected=True)
+        no_war("support", peace, "$ai_war_support_modifier()", expected=True)
+        no_war("antagonism", peace, "$ai_antagonism_modifier($SOV)", expected=True)
+        no_war("rivalry", peace, "$ai_rivalry_modifier($SOV)", expected=True)
+        no_war("betrayal", peace, "$ai_betrayal_modifier_vs($SOV)", expected=True)
+        no_war("war", war, wargoal_gate, expected=False)
+        no_war("join_war", "add_to_war = { targeted_alliance = SOV enemy = TUR }", wargoal_gate,
+               expected=False)
+        no_war("lead", peace, wargoal_gate, expected=False, extra="will_lead_to_war_with = SOV")
 
         # The subprocess checks are proven against a tree that has nothing they
         # need: no plans, no specs, nothing synced, no includes.

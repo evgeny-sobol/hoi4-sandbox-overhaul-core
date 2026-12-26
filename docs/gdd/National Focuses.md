@@ -101,7 +101,9 @@ A focus that only **tilts** toward a party, without partitioning a fork, uses a 
 
 `$opinion_factor($TAG)` normalizes `opinion@$TAG` into `[-1.0, 1.0]` by dividing by `$sandbox_opinion_scale()` (`common/_sandbox_scale.hml`: 100 in vanilla, 200 in Rt56).
 
-**Cooperation** with *single* country (for focuses leading to alliances). Rivals (`docs/gdd/Rivals System.md`) block cooperation: the `available` gate uses `$not_rival_of_PREV($TAG)` - `$is_rival_of()` (at war, or either side lists the other in `rivals[]`) wrapped in the `country_exists` guard so tag aliases are safe - and the AI weight is zeroed when the target is in our `rivals[]`. The rival opinion modifiers (-20/-10 in vanilla, -40/-20 in Rt56) already lower `$ai_cooperation_modifier`, so no extra rivalry factor is needed here.
+**Cooperation** is the pattern of every focus that approaches or helps a partner - a pact, trade, a treaty, investment, aid, a friendly government - not only of one that leads to an alliance. The more the AI likes the partner, the more gladly it takes the focus; a focus that approaches one partner at the cost of another weighs the partner only; a focus with no partner weighs no opinion.
+
+**Cooperation** with *single* country. Rivals (`docs/gdd/Rivals System.md`) block cooperation: the `available` gate uses `$not_rival_of_PREV($TAG)` - `$is_rival_of()` (at war, or either side lists the other in `rivals[]`) wrapped in the `country_exists` guard so tag aliases are safe - and the AI weight is zeroed when the target is in our `rivals[]`. The rival opinion modifiers (-20/-10 in vanilla, -40/-20 in Rt56) already lower `$ai_cooperation_modifier`, so no extra rivalry factor is needed here.
 ```
     available:
       $not_rival_of_PREV($TAG)
@@ -133,6 +135,20 @@ Use `+available:` if the vanilla focus has no `available` block.
         is_sandbox_mode_on()
 ```
 
+**Exception: appeasement and peace.** A focus whose point is to appease a dangerous neighbour or to make peace with it has **no** rival gate and **no** `factor(0)`, only the cooperation factor: a rival is exactly the country such a focus is meant for. Decide by what the focus is for (name, description, reward) and keep the group narrow; an ordinary trade or alliance focus is not in it. The group:
+
+| Focus                                                                | Partner |
+|----------------------------------------------------------------------|---------|
+| `LIT_appease_nazis`, `POL_seek_accommodation_with_germany`           | GER     |
+| `HOL_cave_to_the_germans`, `ENG_noninterference_treaty_with_germany` | GER     |
+| `LIT_appease_soviets`, `POL_seek_accommodation_with_USSR`            | SOU     |
+| `ROM_a_deal_with_the_devil`                                          | SOV     |
+| `HOL_cave_to_the_british`                                            | ENG     |
+| `YUG_slovenia_for_support`                                           | ITA     |
+| `BUL_the_salonika_agreement`                                         | GRE     |
+| `BUL_treaty_of_perpetual_friendship`                                 | YUG     |
+| `XIC_discussions_in_luochuan`                                        | PRC     |
+
 **Cooperation** with *three or more* countries (faction-building invitations such as `USA_hemisphere_defense`, `ITA_south_american_alliances`, `GER_safeguard_the_baltic`, `SOV_our_slavic_commitments`): **no** rival gate and **no** `factor(0)`. National rivals are picked from neighbours and the same continent, so with many invitees one of them is almost always a rival and a gate would lock the focus for the player and the AI alike. Keep only the averaged cooperation factor; the rival opinion modifiers pull it down, and the rival's own AI declines the alliance (`alliance -200`).
 ```
     ai_will_do:
@@ -142,6 +158,8 @@ Use `+available:` if the vanilla focus has no `available` block.
         factor(cooperation)
         is_sandbox_mode_on()
 ```
+
+**War or no war.** A war goal gate and the war weights (war support, antagonism, rivalry, betrayal) belong to a focus whose reward brings a war. A peaceful focus has neither: it takes the cooperation pattern towards its partner, or no diplomacy modifier when it has none. A reward that is hostile without a war goal (a claim, an annexation, an embargo, a condemnation, support of an enemy, an unlocked war decision, a partner that may declare war on us) is outside this rule and keeps what it has. `check_acceptance_static.py` (check 15) reads every reward and fails on a war goal gate or a war weight where there is no war; its `NO_WAR_EXEMPT` lists the hostile rewards and the wars the reading does not see, each with the reason. A reward with `will_lead_to_war_with` counts as a war. The check does not look at the rival gate.
 
 Focuses that lead to war against a **friend** (ally, guarantor, or non-aggression-pact partner; `$is_friend_of()`) are **betrayal focuses**. Never gate them with `is_honored_leader(no)` directly: it ignores the Honor tiers. Two macros in `macros.hml` carry the AI side (`docs/gdd/Honor System.md`, "AI weighting"); the factor is `clamp((25 - honor) / 125, 0, 1)`, so a Treacherous AI betrays at full weight and an Inglorious AI near 25 almost never does. Declared scenario enemies (`scenario_enemies[]`, `docs/gdd/Scenarios.md`) are exempt from both the Honor gate and the single-target betrayal factor. A focus whose targets are not friends is unaffected because the trigger fails and the modifier does not apply:
 
