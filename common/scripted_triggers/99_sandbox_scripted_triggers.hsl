@@ -589,6 +589,18 @@ sandbox_usa_browder_way_closed:
     raw focus_progress: { focus = USA_limited_intervention progress > 0 }
 
 
+# communist_america: the government the trunk of the arc asks for. Vanilla and
+# Rt56 keep USA_continue_the_new_deal and USA_agricultural_adjustment_act for a
+# democracy; the arc's own USA takes them under communism too, while the arc is
+# live. THIS = the focus owner.
+sandbox_usa_arc_government:
+  OR:
+    has_government(democratic)
+    AND:
+      has_government(communism)
+      is_live_scenario_driving_aggressor()
+      global.sandbox_scenario == 12
+
 # The one country that runs the global upkeep (docs/gdd/Scenarios.md "Monthly
 # host chain"): HAI while it exists, else the next existing country of the
 # chain, else the mod's tail. on_weekly / on_monthly fire only for countries
