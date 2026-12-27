@@ -11,20 +11,32 @@ sandbox_seed_from_targets():
   # so the value tracks the live arc; the header only reads it at phase 1-2.
   global.&sandbox_aggressor = THIS
   add_war_support(0.10)
+  # Living targets only: a dead one ($sandbox_count_dead_target) is not written
+  # as a rival and protects no slot. Every one of them is listed before the
+  # first write, so no target can evict another, earlier or later in the list.
+  sandbox_arc_targets[].clear()
+  for arc_target, _ in global.sandbox_targets[]:
+    sandbox_dead_targets = 0
+    $sandbox_count_dead_target(PREV, var:arc_target)
+    if sandbox_dead_targets == 0:
+      sandbox_arc_targets[].add(arc_target)
   if global.sandbox_targets[0] != 0:
     var:global.sandbox_targets[0]:
       PREV:
-        $sandbox_seed_rival(PREV, 65)
+        if PREV in sandbox_arc_targets[]:
+          $sandbox_seed_arc_rival(PREV, 65)
         &scenario_enemies[].add(PREV)
   if global.sandbox_targets[1] != 0:
     var:global.sandbox_targets[1]:
       PREV:
-        $sandbox_seed_rival(PREV, 65)
+        if PREV in sandbox_arc_targets[]:
+          $sandbox_seed_arc_rival(PREV, 65)
         &scenario_enemies[].add(PREV)
   if global.sandbox_targets[2] != 0:
     var:global.sandbox_targets[2]:
       PREV:
-        $sandbox_seed_rival(PREV, 65)
+        if PREV in sandbox_arc_targets[]:
+          $sandbox_seed_arc_rival(PREV, 65)
         &scenario_enemies[].add(PREV)
     # Symmetric side: each target lists the aggressor. The `var:` head puts the
     # target in scope (THIS) and the aggressor in PREV, so no extra scope hop:

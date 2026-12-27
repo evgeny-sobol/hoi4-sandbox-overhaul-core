@@ -9,6 +9,7 @@ Usage:
 """
 from __future__ import annotations
 
+import functools
 import re
 import subprocess
 import sys
@@ -2009,6 +2010,191 @@ def test_closed_path_logs_no_dead_target_skip() -> None:
     inner = body[body.index("    else:") + 1:]
     assert [l for l in inner if not l.startswith("        ")] == [
         "      if GER->sandbox_axis_lost():", "      else:"], body
+
+
+# The rival seeding of an arc (scenario-engine-regressions/86), run from the
+# engine and macro sources against a fake world. set_rival(), clear_rival() and
+# $add_rivalry are modelled; everything that picks a slot is interpreted.
+ENGINE = TOOL.parents[1] / "common" / "scripted_effects" / "99_sandbox_engine.hsl"
+
+
+@functools.lru_cache(maxsize=None)
+def source(path: Path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+@functools.lru_cache(maxsize=None)
+def hsl_block(text: str, header: str) -> list:
+    """The body under `header` as a tree of (statement, children)."""
+    body = text.split(header + "\n", 1)[1]
+    root: list = []
+    stack = [(0, root)]
+    for raw in body.splitlines():
+        code = raw.split("#")[0].rstrip()
+        if not code:
+            continue
+        pad = len(code) - len(code.lstrip())
+        if pad == 0:
+            break
+        while pad <= stack[-1][0]:
+            stack.pop()
+        node = (code.strip(), [])
+        stack[-1][1].append(node)
+        stack.append((pad, node[1]))
+    return root
+
+
+@functools.lru_cache(maxsize=None)
+def hsl_macro(text: str, name: str, args: tuple) -> list:
+    """The body of macro `name` with `args` substituted."""
+    head = re.search(rf"^macro {name}\((.*)\):$", text, re.M)
+    text = text[head.start():]
+    for param, arg in zip(head[1].split(", "), args):
+        text = re.sub(rf"(?<![A-Za-z0-9]){param}(?![A-Za-z0-9])", arg, text)
+    return hsl_block(text, text.split("\n", 1)[0])
+
+
+class Seeding:
+    def __init__(self, slots, targets, dead) -> None:
+        self.engine, self.macros = source(ENGINE), source(MACROS)
+        self.rivals = [tag for tag, _ in slots]
+        self.rivalry = [value for _, value in slots]
+        self.targets, self.dead = list(targets), dead
+        self.temps: dict = {}
+        self.arrays: dict = {}
+        self.scopes = ["AGG"]
+        self.removed: list[str] = []
+        self.written: list[str] = []
+        self.run(hsl_block(self.engine, "sandbox_seed_from_targets():"))
+
+    def value(self, expr: str):
+        expr = expr.strip()
+        if " - " in expr:
+            left, right = expr.split(" - ")
+            return self.value(left) - self.value(right)
+        if re.fullmatch(r"-?\d+", expr):
+            return int(expr)
+        if expr == "PREV":
+            return self.scopes[-2]
+        if expr == "THIS":
+            return self.scopes[-1]
+        if expr.startswith("var:"):
+            return self.value(expr[4:])
+        if m := re.fullmatch(r"(rivals|rivalry)\[(\d)\]", expr):
+            return getattr(self, m[1])[int(m[2])]
+        if m := re.fullmatch(r"global\.sandbox_targets\[(\d)\]", expr):
+            return self.targets[int(m[1])] if int(m[1]) < len(self.targets) else 0
+        if re.fullmatch(r"[A-Z][A-Z0-9]{2}", expr):
+            return expr
+        return self.temps.get(expr, 0)
+
+    def test(self, cond: str) -> bool:
+        if " or " in cond:
+            return any(self.test(part) for part in cond.split(" or "))
+        if cond.startswith("not "):
+            return not self.test(cond[4:])
+        if m := re.fullmatch(r"(\S+) in (\S+)\[\]", cond):
+            pool = self.rivals if m[2] == "rivals" else self.arrays.get(m[2], [])
+            return self.value(m[1]) in pool
+        if m := re.fullmatch(r"country_exists\((\S+)\)", cond):
+            return self.dead.get(self.value(m[1])) != "gone"
+        if m := re.fullmatch(r"(\S+)->(is_subject_of|is_in_faction_with)\((\w+)\)", cond):
+            country, other = self.value(m[1]), m[3]
+            assert other == "PREV" and self.scopes[-1] == "AGG", cond
+            return self.dead.get(country) == {"is_subject_of": "subject",
+                                              "is_in_faction_with": "faction"}[m[2]]
+        left, op, right = re.fullmatch(r"(.+?) (==|!=|<|>) (.+)", cond).groups()
+        a, b = self.value(left), self.value(right)
+        return {"==": a == b, "!=": a != b, "<": op == "<" and a < b,
+                ">": op == ">" and a > b}[op]
+
+    def clear_rival(self) -> None:
+        slot = self.temps["rival_slot"]
+        if self.rivals[slot] != 0:
+            self.removed.append(self.rivals[slot])
+            self.rivals[slot], self.rivalry[slot] = 0, 0
+
+    def set_rival(self) -> None:
+        slot, tag = self.temps["rival_slot"], self.temps["rival_tag"]
+        if all(self.rivals[i] != tag for i in range(3) if i != slot):
+            assert self.rivals[slot] == 0, f"{tag} written over {self.rivals[slot]}"
+            self.rivals[slot], self.rivalry[slot] = tag, self.temps["rival_intensity"]
+            self.written.append(tag)
+
+    def call(self, name: str, args: list[str]) -> None:
+        if name == "add_rivalry":
+            slot = int(args[0])
+            self.rivalry[slot] = max(0, min(100, self.rivalry[slot] + self.value(args[1])))
+            self.written.append(self.rivals[slot])
+        elif not name.startswith("sandbox_log"):
+            self.run(hsl_macro(self.macros, name, tuple(args)))
+
+    def run(self, nodes: list) -> None:
+        taken = False
+        for stmt, children in nodes:
+            if m := re.fullmatch(r"(if|elif) (.+):", stmt):
+                if m[1] == "if":
+                    taken = False
+                if not taken and self.test(m[2]):
+                    taken = True
+                    self.run(children)
+            elif stmt == "else:":
+                if not taken:
+                    self.run(children)
+            elif m := re.fullmatch(r"for (\w+), _ in global\.sandbox_targets\[\]:", stmt):
+                for target in self.targets:
+                    self.temps[m[1]] = target
+                    self.run(children)
+            elif stmt.endswith(":"):
+                self.scopes.append(self.value(stmt[:-1]))
+                self.run(children)
+                self.scopes.pop()
+            elif m := re.fullmatch(r"\$(\w+)\((.*)\)", stmt):
+                self.call(m[1], [a.strip() for a in m[2].split(",") if a.strip()])
+            elif stmt in ("clear_rival()", "set_rival()"):
+                getattr(self, stmt[:-2])()
+            elif m := re.fullmatch(r"(\w+)\[\]\.clear\(\)", stmt):
+                self.arrays[m[1]] = []
+            elif m := re.fullmatch(r"(\w+)\[\]\.add\((\w+)\)", stmt):
+                self.arrays[m[1]].append(self.value(m[2]))
+            elif m := re.fullmatch(r"(\w+) (\+?=) (.+)", stmt):
+                value = self.value(m[3])
+                self.temps[m[1]] = self.temps[m[1]] + value if m[2] == "+=" else value
+            else:
+                assert stmt.startswith(("global.&", "&scenario_enemies", "add_war_support(")), stmt
+
+
+def test_arc_target_never_loses_its_slot() -> None:
+    import itertools
+
+    old = {0: 0, "AAA": 40, "BBB": 90}
+    targets = ["T01", "T02", "T03"]
+    for n in (1, 2, 3):
+        arc = targets[:n]
+        holders = [0, "AAA", "BBB", *arc]
+        for s0, s1, s2 in itertools.product([0, "CCC", *arc], holders, holders):
+            if len({t for t in (s0, s1, s2) if t}) != len([t for t in (s0, s1, s2) if t]):
+                continue
+            slots = [(t, old.get(t, 50)) for t in (s0, s1, s2)]
+            for fates in itertools.product(["", "gone", "subject", "faction"], repeat=n):
+                dead = {t: f for t, f in zip(arc, fates) if f}
+                got = Seeding(slots, arc, dead)
+                case = (slots, arc, dead, got.rivals)
+                living = [t for t in arc if t not in dead]
+                new = [t for t in living if t not in (s0, s1, s2)]
+                room = sum(t not in living for t in (s1, s2))
+                for i, tag in enumerate((s0, s1, s2)):
+                    if tag in living:
+                        assert got.rivals[i] == tag and got.rivalry[i] == max(slots[i][1], 65), case
+                assert [t for t in new if t in got.rivals] == new[:room], case
+                assert not set(got.removed) & set(living), case
+                assert not set(got.written) & set(dead), case
+                # Only as many holders as needed make way, the weaker one first.
+                gone = max(0, len(new[:room]) - (s1, s2).count(0))
+                assert len(got.removed) == gone, case
+                if gone == 1 and room == 2 and s1 and s2:
+                    weaker = s1 if slots[1][1] <= slots[2][1] else s2
+                    assert got.removed == [weaker], case
 
 
 def test_capitulated_aggressor_keeps_the_arc_out() -> None:

@@ -1086,6 +1086,27 @@ macro sandbox_seed_rival(_tag_, _intensity_):
         rival_intensity = _intensity_
         set_rival()
 
+# The arc director's seeding (docs/gdd/Scenarios.md "Levers"). Same as
+# $sandbox_seed_rival, except that a living target of this arc is never evicted:
+# with both national slots taken, the weaker slot whose holder is not in
+# sandbox_arc_targets[] is freed. Two such holders leave _tag_ without a slot.
+# Defined after $sandbox_seed_rival, which it calls.
+macro sandbox_seed_arc_rival(_tag_, _intensity_):
+  if _tag_ in rivals[] or rivals[1] == 0 or rivals[2] == 0:
+    $sandbox_seed_rival(_tag_, _intensity_)
+  else:
+    rival_slot = 0
+    if not rivals[1] in sandbox_arc_targets[]:
+      rival_slot = 1
+    if not rivals[2] in sandbox_arc_targets[]:
+      lowest_val = rivalry[1]
+      if rival_slot == 0 or rivalry[2] < lowest_val:
+        rival_slot = 2
+    if rival_slot > 0:
+      sandbox_clear_kind = 7
+      clear_rival()
+      $sandbox_seed_rival(_tag_, _intensity_)
+
 # A target is dead for _agg_ when it is gone, its subject or in its faction.
 # The one definition: the derail arms below and the generated pool gate
 # (tools/build_scenario_catalog.py) both count with it, so a drawn arc cannot
