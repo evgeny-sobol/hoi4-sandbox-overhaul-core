@@ -1236,7 +1236,9 @@ sandbox_honor_excuse_members():
 # THIS = the leaver. Drops or charges its pending exit. Nothing if the leader has
 # disbanded the faction since the call: that goes first, like the dissolved
 # branch at the call, so it uses up no mark and the order of the engine's calls
-# does not change the result. Nothing either for a country set free, or for a
+# does not change the result. Nothing either for a country that is in the
+# stored leader's faction again: it goes before the freed and subject tests, so
+# their marks stay for a later real exit. Nothing for a country set free, or for a
 # subject whose overlord has left that faction too. "Has left" is out of it now,
 # and either a member at our call or seen leaving it (the engine may call the
 # overlord first); an overlord that was never a member has not. A country is also
@@ -1275,9 +1277,16 @@ sandbox_honor_settle_exit():
           var:probe_overlord:
             if is_in_faction_with(PREV):
               probe_overlord_left = 0
+  probe_returned = 0
+  if country_exists(probe_from):
+    var:probe_from:
+      if is_in_faction_with(PREV):
+        probe_returned = 1
   # Either of the freed tests excuses one exit: both flags are used up with it.
   if sandbox_exit_disbanded == 1:
     $sandbox_log_leave_skip(honor_leave_skip_dissolved)
+  elif probe_returned == 1:
+    $sandbox_log_leave_skip(honor_leave_skip_returned)
   elif has_country_flag(sandbox_honor_freed):
     clr_country_flag(sandbox_honor_freed)
     clr_country_flag(sandbox_honor_was_subject)
