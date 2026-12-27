@@ -405,7 +405,7 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
                 for label, trigger in skip_reasons.items()):
             errors.append(f"{name}: skip_reasons must map a log label to a scripted trigger name")
         else:
-            taken = sorted(set(skip_reasons) & {"targets", "capitulated"})
+            taken = sorted(set(skip_reasons) & {"targets", "capitulated", "civil_war"})
             if taken:
                 errors.append(f"{name}: skip_reasons labels already in use: {taken}")
         if not isinstance(data.get("key"), str):
@@ -1697,9 +1697,14 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
     A capitulated aggressor is skipped before both, and logged as
     `sc_skip_capitulated`: the derail would fire on the next tick.
 
+    An aggressor in a civil war is skipped next, and logged as
+    `sc_skip_civil_war`. sandbox_in_civil_war() also knows the war the mod
+    marks (docs/adr/0019) and a protracted one (docs/adr/0016). The test runs
+    at the draw only, so a civil war the arc itself leads to is not touched.
+
     `skip_reasons` maps a label to a hand-written scripted trigger that needs
     its own log line, `sc_skip_<label>`. They are tested in the spec's order,
-    after the capitulation and before everything else.
+    after the capitulation and the civil war and before everything else.
 
     Eligibility has three parts:
 
@@ -1757,7 +1762,8 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
             "else:",
             *(f"  {line}" for line in add),
         ]
-    first = [f"if {_capitulated(aggressor)}:", f"  $sandbox_log_sc(sc_skip_capitulated, {key})"]
+    first = [f"if {_capitulated(aggressor)}:", f"  $sandbox_log_sc(sc_skip_capitulated, {key})",
+             f"elif {aggressor}->sandbox_in_civil_war():", f"  $sandbox_log_sc(sc_skip_civil_war, {key})"]
     for label, trigger in (skip_reasons or {}).items():
         first += [f"elif {aggressor}->{trigger}():", f"  $sandbox_log_sc(sc_skip_{label}, {key})"]
     add = [*first, "else:", *(f"  {line}" for line in add)]

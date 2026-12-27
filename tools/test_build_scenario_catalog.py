@@ -510,6 +510,8 @@ gen_axis_expansion_eligible():
   if country_exists(GER) and GER->is_ai(yes) and not GER->has_war_with(CZE) and not GER->has_war_with(POL) and not GER->has_war_with(FRA) and not GER->has_war_with(ENG):
     if GER->has_capitulated():
       $sandbox_log_sc(sc_skip_capitulated, axis)
+    elif GER->sandbox_in_civil_war():
+      $sandbox_log_sc(sc_skip_civil_war, axis)
     else:
       sandbox_variant_dead = 0
       sandbox_dead_targets = 0
@@ -1902,7 +1904,7 @@ def test_skip_reasons_log_their_own_line_in_order() -> None:
     r = run(mod)
     assert r.returncode == 0, r.stdout + r.stderr
     gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
-    assert ("      $sandbox_log_sc(sc_skip_capitulated, axis)\n"
+    assert ("      $sandbox_log_sc(sc_skip_civil_war, axis)\n"
             "    elif GER->sandbox_axis_lost():\n"
             "      $sandbox_log_sc(sc_skip_rule, axis)\n"
             "    elif GER->sandbox_axis_full():\n"
@@ -1960,8 +1962,12 @@ def draw(world: dict[str, str], spec: str = GOOD_SPEC) -> tuple[bool, list[str]]
             taken[pad] = counts[m[1]] == int(m[2])
             skip_below = None if taken[pad] else pad
         elif stmt == "if GER->has_capitulated():":
-            taken[pad] = world.get("GER") == "capitulated"
+            taken[pad] = world.get("GER", "").startswith("capitulated")
             skip_below = None if taken[pad] else pad
+        elif stmt == "elif GER->sandbox_in_civil_war():":
+            run_arm = not taken[pad] and world.get("GER", "").endswith("civil_war")
+            taken[pad] = taken[pad] or run_arm
+            skip_below = None if run_arm else pad
         elif stmt == "else:":
             skip_below = pad if taken[pad] else None
         elif m := re.match(r"(\w+) = (\d+)$", stmt):
@@ -2211,7 +2217,36 @@ def test_capitulated_aggressor_logs_no_closed_path_skip() -> None:
     gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
     body = gen.split("gen_axis_expansion_eligible():\n")[1].split("\n\n")[0].splitlines()
     assert [l for l in body if l.startswith("    ") and not l.startswith("      ")] == [
-        "    if GER->has_capitulated():", "    else:"], body
+        "    if GER->has_capitulated():", "    elif GER->sandbox_in_civil_war():", "    else:"], body
+
+
+def test_aggressor_in_a_civil_war_keeps_the_arc_out() -> None:
+    assert draw({"GER": "civil_war"}) == (False, ["sc_skip_civil_war"])
+    # Only the first reason is logged when the targets are dead too.
+    world = {"GER": "civil_war", "CZE": "gone", "POL": "gone"}
+    assert draw(world) == (False, ["sc_skip_civil_war"])
+    assert draw({"GER": "capitulated_in_civil_war"}) == (False, ["sc_skip_capitulated"])
+    # No state is kept: once the war is over the next draw takes the arc.
+    assert draw({}) == (True, [])
+
+
+def test_civil_war_gate_stays_out_of_the_pin_and_the_derail() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    blocks = {b.split("\n", 1)[0]: b for b in gen.split("\n\n")}
+    with_gate = [head for head, b in blocks.items() if "sandbox_in_civil_war" in b]
+    assert with_gate == ["gen_axis_expansion_eligible():"], with_gate
+    # The pool loses the arc and nothing else changes: the arm adds no state.
+    arm = blocks["gen_axis_expansion_eligible():"].split("    elif GER->sandbox_in_civil_war():\n")[1]
+    assert arm.split("\n    else:")[0].strip() == "$sandbox_log_sc(sc_skip_civil_war, axis)", arm
+
+
+def test_civil_war_label_is_reserved() -> None:
+    mod = make_mod({"axis_expansion.toml": reasons_spec('civil_war = "sandbox_axis_lost"')})
+    add_trigger(mod, "sandbox_axis_lost")
+    r = run(mod)
+    assert r.returncode == 1 and "already in use" in r.stdout, r.stdout
 
 
 def test_derail_and_gate_share_the_capitulated_test() -> None:
