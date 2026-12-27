@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard: the iteration-2 invariants that compile clean when broken (issue 10).
 
-Eighteen checks, each one asserting a decision recorded in an ADR or the spec:
+Nineteen checks, each one asserting a decision recorded in an ADR or the spec:
 
 1. ADR-0010: zero `*.gui` files in the mod (no `interface/` overrides, no
    `scripted_gui` panels). A `.gui` copy silently couples both mods to upstream
@@ -72,6 +72,11 @@ Eighteen checks, each one asserting a decision recorded in an ADR or the spec:
     number, never with a letter. A HoI4 variable reads a bare word as 0, so a
     letter holds for the first variant only. Checked in the sources, both in a
     plain comparison and in the variant argument of the boost macros.
+19. Ticket civil-war-cap/20: an event never holds the AI back from a civil war by
+    the cap alone, which lets it start the next one the day after the last. It
+    uses `sandbox_civil_war_ai_blocked()`, cap or cooldown (`Civil Wars.md`,
+    Pattern B). Only the event sources are read: the focus weights and the
+    definition of the blocked test use the cap on purpose.
 
 Usage:
     check_acceptance_static.py [mod_dir ...] [--self-test]
@@ -750,6 +755,16 @@ def variant_letter_problems(mod: pathlib.Path) -> list[str]:
     return out
 
 
+def cap_alone_problems(mod: pathlib.Path) -> list[str]:
+    out: list[str] = []
+    for path in sorted(p for ext in ("*.hsl", "*.include") for p in (mod / EVENTS).rglob(ext)):
+        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if "sandbox_civil_war_cap_reached" in line.split("#", 1)[0]:
+                out.append(f"{mod.name}: {path.relative_to(mod).as_posix()}:{n}: an event tests "
+                           f"the civil-war cap alone; use sandbox_civil_war_ai_blocked()")
+    return out
+
+
 CHECKS = (
     ("gui", gui_problems),
     ("targeted_modifier", targeted_modifier_problems),
@@ -769,6 +784,7 @@ CHECKS = (
     ("ungated_war", ungated_war_problems),
     ("hierarchy", hierarchy_problems),
     ("variant_letter", variant_letter_problems),
+    ("cap_alone", cap_alone_problems),
 )
 CHECKS_BY_NAME = dict(CHECKS)
 
@@ -913,6 +929,14 @@ def negative_self_test() -> int:
                add_variant_line("$ai_scenario_focus_boost_variant(a)"))
         broken("variant_letter", "variant_boost_arc",
                add_variant_line("$ai_scenario_focus_boost_variant_arc(4, b)"))
+
+        def add_event_line(line: str):
+            def mutate(m: pathlib.Path) -> None:
+                (m / EVENTS / "c.include").write_text(f"        {line}\n", encoding="utf-8")
+            return mutate
+
+        broken("cap_alone", "cap_option", add_event_line("sandbox_civil_war_cap_reached()"))
+        broken("cap_alone", "cap_trigger", add_event_line("not sandbox_civil_war_cap_reached()"))
 
         broken("gui", "gui", add_gui)
         broken("targeted_modifier", "targeted_modifier", add_targeted)
