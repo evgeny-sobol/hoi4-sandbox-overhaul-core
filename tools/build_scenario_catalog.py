@@ -518,14 +518,16 @@ def load_all_specs(mod_dir: Path) -> tuple[list[tuple[str, dict]], list[str]]:
     return out, errors
 
 
+def graph_nodes(text: str) -> dict[str, str]:
+    """Node name -> focus id of a focus graph."""
+    matches = (NODE_RE.match(raw) for raw in text.splitlines())
+    return {m.group(1): m.group(2).strip().strip('"') for m in matches if m}
+
+
 def load_graph(graph_path: Path) -> tuple[dict[str, set[str]], set[tuple[str, str]]]:
     """Focus graph: prerequisite map plus mutual-exclusion pairs."""
     text = graph_path.read_text(encoding="utf-8", errors="replace")
-    id_by_node: dict[str, str] = {}
-    for raw in text.splitlines():
-        m = NODE_RE.match(raw)
-        if m:
-            id_by_node[m.group(1)] = m.group(2).strip().strip('"')
+    id_by_node = graph_nodes(text)
     prereq: dict[str, set[str]] = {}
     excl: set[tuple[str, str]] = set()
     for raw in text.splitlines():
@@ -572,11 +574,12 @@ def boost_set(keys: list[str], prereq: dict[str, set[str]], excl: set[tuple[str,
 
 Tree = dict[str, tuple[list[list[str]], list[str], list[str]]]
 
-TREE_OPEN_RE = re.compile(r"(?<![A-Za-z_])(?:shared_focus|joint_focus|focus)\s*=\s*\{")
-TREE_ID_RE = re.compile(r"^\s*id\s*=\s*([^\s{}]+)", re.M)
-TREE_PREREQ_RE = re.compile(r"(?<![A-Za-z_])prerequisite\s*=\s*\{([^}]*)\}")
-TREE_MUTEX_RE = re.compile(r"(?<![A-Za-z_])mutually_exclusive\s*=\s*\{([^}]*)\}")
-TREE_REF_RE = re.compile(r"(?<![A-Za-z_])focus\s*=\s*([^\s{}]+)")
+# The game reads keywords without regard to case (`Focus = HUN_reform`).
+TREE_OPEN_RE = re.compile(r"(?<![A-Za-z_])(?:shared_focus|joint_focus|focus)\s*=\s*\{", re.I)
+TREE_ID_RE = re.compile(r"^\s*id\s*=\s*([^\s{}]+)", re.M | re.I)
+TREE_PREREQ_RE = re.compile(r"(?<![A-Za-z_])prerequisite\s*=\s*\{([^}]*)\}", re.I)
+TREE_MUTEX_RE = re.compile(r"(?<![A-Za-z_])mutually_exclusive\s*=\s*\{([^}]*)\}", re.I)
+TREE_REF_RE = re.compile(r"(?<![A-Za-z_])focus\s*=\s*([^\s{}]+)", re.I)
 # Strings first, so a `#` inside a quoted log line is not read as a comment.
 TREE_NOISE_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|#[^\n]*')
 TREE_TOKEN_RE = re.compile(r'""|[{}]|[<>=]=?|[^\s{}<>=]+')
@@ -620,7 +623,7 @@ def _excluded_focuses(items: list[tuple], negated: bool = False) -> list[str]:
     found: list[str] = []
     for key, value in items:
         upper = key.upper()
-        if negated and key == "has_completed_focus" and isinstance(value, str):
+        if negated and key.lower() == "has_completed_focus" and isinstance(value, str):
             found.append(value)
         if not isinstance(value, list):
             continue
@@ -631,7 +634,7 @@ def _excluded_focuses(items: list[tuple], negated: bool = False) -> list[str]:
                 found += _excluded_focuses(value)
         elif upper == "OR":
             found += _excluded_focuses(value, True)
-        elif upper in TREE_WRAPPERS and len([k for k, _v in value if k != "tooltip"]) == 1:
+        elif upper in TREE_WRAPPERS and len([k for k, _v in value if k.lower() != "tooltip"]) == 1:
             found += _excluded_focuses(value, True)
     return found
 
@@ -665,7 +668,7 @@ def load_tree(tree_path: Path) -> Tree:
         groups = [TREE_REF_RE.findall(g) for g in TREE_PREREQ_RE.findall(block)]
         mutex = [f for g in TREE_MUTEX_RE.findall(block) for f in TREE_REF_RE.findall(g)]
         items, _end = _parse_items(TREE_TOKEN_RE.findall(block))
-        ruled_out = [f for key, value in items if key == "available" and isinstance(value, list)
+        ruled_out = [f for key, value in items if key.lower() == "available" and isinstance(value, list)
                      for f in _excluded_focuses(value)]
         excluded = [f for f in dict.fromkeys(ruled_out) if f not in mutex]
         tree[ident.group(1)] = ([g for g in groups if g], mutex, excluded)
@@ -1946,22 +1949,36 @@ def render_gen_hsl(specs: list[tuple[str, dict]], trees: dict[str, Tree] | None 
     return "\n".join(out).rstrip() + "\n"
 
 
-def stale_graph_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
-    """Fail when an aggressor's focus graph predates its specs."""
-    newest: dict[str, float] = {}
-    for toml in (mod_dir / "docs" / "scenarios").glob("*.toml"):
-        mtime = toml.stat().st_mtime
-        for _, data in specs:
-            agg = data["aggressor"]
-            newest[agg] = max(newest.get(agg, 0.0), mtime)
+def stale_graph_errors(mod_dir: Path, specs: list[tuple[str, dict]],
+                       trees: dict[str, Tree]) -> list[str]:
+    """Fail when an aggressor's focus graph differs from its compiled tree in
+    focus ids, prerequisite pairs or mutually exclusive pairs."""
     stems = tree_stems(specs)
     errors = []
-    for agg in sorted(newest):
+    for agg, tree in sorted(trees.items()):
         graph = graph_path_for(mod_dir, agg, stems.get(agg))
-        if graph.is_file() and graph.stat().st_mtime < newest[agg]:
+        if not graph.is_file():
+            continue
+        ids = set(graph_nodes(graph.read_text(encoding="utf-8", errors="replace")).values())
+        prereq, excl = load_graph(graph)
+        compared = (
+            ("focus", set(tree), ids),
+            ("prerequisite",
+             {f"{p} -> {f}" for f, (groups, _, _) in tree.items() for g in groups for p in g if p in tree},
+             {f"{p} -> {f}" for f, parents in prereq.items() for p in parents}),
+            ("mutual exclusion",
+             {" x ".join(sorted((f, m))) for f, (_, mutex, _) in tree.items() for m in mutex if m in tree},
+             {" x ".join(pair) for pair in excl}),
+        )
+        diffs = [f"{side} {kind} {item}"
+                 for kind, in_tree, in_graph in compared
+                 for side, items in (("missing", in_tree - in_graph), ("extra", in_graph - in_tree))
+                 for item in sorted(items)]
+        if diffs:
+            more = f" and {len(diffs) - 3} more" if len(diffs) > 3 else ""
             errors.append(
                 f"stale focus graph for {agg}: export focus graphs first "
-                f"({graph.name} predates the specs)"
+                f"({graph.name} differs from the compiled tree: {', '.join(diffs[:3])}{more})"
             )
     return errors
 
@@ -2184,15 +2201,15 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     errors.extend(verrs)
     if errors:
         return count, errors
-    errors.extend(stale_graph_errors(mod_dir, specs))
-    if errors:
-        return count, errors
     stems = tree_stems(specs)
-    graphs = {agg: load_graph(graph_path_for(mod_dir, agg, stems.get(agg))) for agg in {d["aggressor"] for _, d in specs}}
     trees, terrs = load_trees(mod_dir, specs, stems)
     errors.extend(terrs)
     if errors:
         return count, errors
+    errors.extend(stale_graph_errors(mod_dir, specs, trees))
+    if errors:
+        return count, errors
+    graphs = {agg: load_graph(graph_path_for(mod_dir, agg, stems.get(agg))) for agg in {d["aggressor"] for _, d in specs}}
     errors.extend(path_contradictions(specs, trees))
     if errors:
         return count, errors
@@ -2269,10 +2286,14 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     errors.extend(verrs)
     if errors:
         return count, errors
-    errors.extend(stale_graph_errors(mod_dir, specs))
+    stems = tree_stems(specs)
+    trees, terrs = load_trees(mod_dir, specs, stems)
+    errors.extend(terrs)
     if errors:
         return count, errors
-    stems = tree_stems(specs)
+    errors.extend(stale_graph_errors(mod_dir, specs, trees))
+    if errors:
+        return count, errors
     graphs = {agg: load_graph(graph_path_for(mod_dir, agg, stems.get(agg))) for agg in {d["aggressor"] for _, d in specs}}
     want_catalog = render_catalog(specs, graphs)
     have_path = mod_dir / CATALOG_REL
@@ -2280,10 +2301,6 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
         errors.append(f"missing generated catalog ({CATALOG_REL.as_posix()}); run build")
     elif have_path.read_text(encoding="utf-8") != want_catalog:
         errors.append(f"stale generated catalog ({CATALOG_REL.as_posix()}); run build")
-    trees, terrs = load_trees(mod_dir, specs, stems)
-    errors.extend(terrs)
-    if terrs:
-        return count, errors
     errors.extend(path_contradictions(specs, trees))
     want_triggers = render_path_triggers(specs, trees)
     have_triggers = mod_dir / PATH_TRIGGERS_REL

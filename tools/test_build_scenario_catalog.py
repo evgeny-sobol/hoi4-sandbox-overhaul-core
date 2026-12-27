@@ -220,8 +220,29 @@ def tree_from_graph(graph: str) -> str:
     return "\n".join(out + ["}"]) + "\n"
 
 
+def graph_from_tree(tree: str) -> str:
+    """Graph fixture for a compiled-tree fixture, as the exporter would write it."""
+    path = Path(tempfile.mkdtemp(prefix="spec-tree-")) / "tree.txt"
+    path.write_text(tree, encoding="utf-8")
+    parsed = _builder().load_tree(path)
+    node = {focus: f"n{i}" for i, focus in enumerate(parsed, 1)}
+    out = ["```mermaid", "flowchart TD"]
+    out += [f'    {n}["{focus}"]' for focus, n in node.items()]
+    out += [f"    {node[p]} --> {node[focus]}"
+            for focus, (groups, _, _) in parsed.items() for g in groups for p in g if p in node]
+    pairs = {tuple(sorted((focus, m))) for focus, (_, mutex, _) in parsed.items() for m in mutex if m in node}
+    out += [f"    {node[a]} x--x {node[b]}" for a, b in sorted(pairs)]
+    return "\n".join(out + ["```"]) + "\n"
+
+
 def make_mod(spec_files: dict[str, str], graph: str = GRAPH, include: str = INCLUDE,
              hsl: str | None = None, tree: str | None = None) -> Path:
+    if tree is not None and graph == GRAPH:
+        graph = graph_from_tree(tree)
+        if include == INCLUDE:
+            include = "".join(
+                f"  focus[id = {focus}]:\n    ai_will_do:\n      +modifier:\n        $ai_sandbox_modifier()\n"
+                for focus in re.findall(r'n\d+\["([^"]+)"\]', graph))
     tmp = Path(tempfile.mkdtemp(prefix="spec-test-"))
     (tmp / "docs" / "scenarios").mkdir(parents=True)
     (tmp / "docs" / "gdd" / "National Focuses").mkdir(parents=True)
@@ -578,17 +599,78 @@ def test_fork_prefers_path_side() -> None:
     assert "$ai_scenario_focus_boost()" not in inc.split("GER_fork_b")[1].split("focus[id")[0]
 
 
-def test_stale_graph_fails_with_export_message() -> None:
+def test_file_times_and_spec_edit_give_no_stale_graph() -> None:
     import os
     import time
     mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
     assert run(mod).returncode == 0
+    spec = mod / "docs" / "scenarios" / "axis_expansion.toml"
     graph = mod / "docs" / "gdd" / "National Focuses" / "germany.md"
-    old = time.time() - 100
+    tree = mod / "common" / "national_focus" / "germany.txt"
+    old, new = time.time() - 1000, time.time() + 1000
+    for touched in (spec, graph, tree):
+        for other in (spec, graph, tree):
+            os.utime(other, (old, old))
+        os.utime(touched, (new, new))
+        r = run(mod, "--check")
+        assert r.returncode == 0, r.stdout
     os.utime(graph, (old, old))
-    r = run(mod, "--check")
-    assert r.returncode == 1, r.stdout
-    assert "export focus graphs first" in r.stdout
+    spec.write_text(spec.read_text(encoding="utf-8").replace("Rationale.", "Changed."), encoding="utf-8")
+    r = run(mod)
+    assert r.returncode == 0 and "stale focus graph" not in r.stdout, r.stdout
+
+
+def two_aggressor_mod() -> Path:
+    """GER and ITA arcs, each with its own graph, tree and include."""
+    ita = (GOOD_SPEC.replace('id = "axis_expansion"', 'id = "roman_expansion"')
+           .replace("number = 1", "number = 2").replace('aggressor = "GER"', 'aggressor = "ITA"')
+           .replace('key = "axis"', 'key = "rome"').replace("sandbox_fire_axis", "sandbox_fire_rome")
+           .replace("GER_", "ITA_"))
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC, "roman_expansion.toml": ita}, hsl=default_hsl(1, 2))
+    graph = GRAPH.replace("GER_", "ITA_")
+    (mod / "docs" / "gdd" / "National Focuses" / "italy.md").write_text(graph, encoding="utf-8")
+    (mod / "common" / "national_focus" / "italy.txt").write_text(tree_from_graph(graph), encoding="utf-8")
+    (mod / "common" / "national_focus" / "italy.include").write_text(
+        INCLUDE.replace("GER_", "ITA_"), encoding="utf-8")
+    return mod
+
+
+def test_graph_differing_from_tree_fails_for_its_aggressor_only() -> None:
+    cases = {
+        "missing focus GER_side": ('    n4["GER_side"]\n', ""),
+        "extra focus GER_ghost": ("    n1 --> n2\n", '    n9["GER_ghost"]\n    n1 --> n2\n'),
+        "missing prerequisite GER_remilitarize_the_rhineland -> GER_anschluss": ("    n1 --> n2\n", ""),
+        "extra prerequisite GER_side -> GER_anschluss": ("    n1 --> n2\n", "    n1 --> n2\n    n4 --> n2\n"),
+        "missing mutual exclusion GER_demand_sudetenland x GER_side": ("    n3 x--x n4\n", ""),
+        "extra mutual exclusion GER_anschluss x GER_side": ("    n3 x--x n4\n", "    n3 x--x n4\n    n2 x--x n4\n"),
+    }
+    mod = two_aggressor_mod()
+    graph = mod / "docs" / "gdd" / "National Focuses" / "germany.md"
+    side = GRAPH.replace("    n1 --> n2\n", '    n4["GER_side"]\n    n1 --> n2\n    n3 x--x n4\n')
+    graph.write_text(side, encoding="utf-8")
+    (mod / "common" / "national_focus" / "germany.txt").write_text(tree_from_graph(side), encoding="utf-8")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    good = graph.read_text(encoding="utf-8")
+    for message, (old, new) in cases.items():
+        assert old in good, message
+        graph.write_text(good.replace(old, new), encoding="utf-8")
+        for r in (run(mod, "--check"), run(mod)):
+            assert r.returncode == 1, (message, r.stdout)
+            assert "stale focus graph for GER: export focus graphs first (germany.md" in r.stdout, r.stdout
+            assert message in r.stdout, (message, r.stdout)
+            assert "for ITA" not in r.stdout, r.stdout
+
+
+def test_tree_keywords_ignore_case() -> None:
+    lower = "prerequisite = { focus = GER_left focus = GER_right }"
+    tree = OR_TREE.replace(lower, "Prerequisite = { focus = GER_left Focus = GER_right }")
+    assert tree != OR_TREE
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC}, tree=tree)
+    parsed = _builder().load_tree(mod / "common" / "national_focus" / "germany.txt")
+    assert parsed["GER_anschluss"][0] == [["GER_left", "GER_right"]], parsed["GER_anschluss"]
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
 def test_spec_number_missing_from_code_fails() -> None:
@@ -696,8 +778,6 @@ def test_suppress_added_and_pruned() -> None:
     assert run(mod, "--check").returncode == 0
     spec = mod / "docs" / "scenarios" / "axis_expansion.toml"
     spec.write_text(SUPPRESS_SPEC.replace('suppress = ["GER_austria_first"]\n\n', ""), encoding="utf-8")
-    import os
-    os.utime(mod / "docs" / "gdd" / "National Focuses" / "germany.md", None)
     assert run(mod).returncode == 0
     assert "$ai_scenario_focus_suppress()" not in inc.read_text(encoding="utf-8")
     assert run(mod, "--check").returncode == 0
@@ -1821,6 +1901,8 @@ def test_contradictory_path_fails() -> None:
     mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
     assert run(mod).returncode == 0
     (mod / "common" / "national_focus" / "germany.txt").write_text(CONTRADICTORY_TREE, encoding="utf-8")
+    (mod / "docs" / "gdd" / "National Focuses" / "germany.md").write_text(
+        graph_from_tree(CONTRADICTORY_TREE), encoding="utf-8")
     for extra in ((), ("--check",)):
         r = run(mod, *extra)
         assert r.returncode == 1, r.stdout + r.stderr
