@@ -458,7 +458,9 @@ GATE_MARKER = "$ai_scenario_focus_gate_after"
 FOCUS_LOG_MARKER = "$sandbox_log_sc_focus"
 
 
-def gated_insert(variant: str, number: int = 0) -> str:
+def gated_insert(variant: int, number: int = 0) -> str:
+    """`variant` is the numeric id of `vidx`: a letter in the comparison reads
+    as 0 in the engine."""
     if number:
         return f"      +modifier:\n        $ai_scenario_focus_boost_variant_arc({number}, {variant})\n"
     return f"      +modifier:\n        $ai_scenario_focus_boost_variant({variant})\n"
@@ -1985,6 +1987,8 @@ def multi_arc_aggressors(specs: list[tuple[str, dict]]) -> set[str]:
 def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[str, dict[str, list[tuple[int, frozenset | None, tuple[str, ...]]]]], list[str]]:
     """Aggressor -> focus -> [(arc number, variant gate, after gate)].
 
+    The variant gate holds numeric variant ids, not the keys of the spec.
+
     Arc number 0 is the legacy unscoped entry for single-arc aggressors;
     multi-arc aggressors carry real numbers and the splicer emits the
     arc-scoped macro forms."""
@@ -2014,6 +2018,8 @@ def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[
         number = data["number"] if agg in multi else 0
         merged = out.setdefault(agg, {})
         for fid, (variant, after) in plan.items():
+            if variant is not None:
+                variant = frozenset(vidx(data, v) for v in variant)
             merged.setdefault(fid, []).append((number, variant, after))
     for merged in out.values():
         for entries in merged.values():

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Guard: the iteration-2 invariants that compile clean when broken (issue 10).
 
-Seventeen checks, each one asserting a decision recorded in an ADR or the spec:
+Eighteen checks, each one asserting a decision recorded in an ADR or the spec:
 
 1. ADR-0010: zero `*.gui` files in the mod (no `interface/` overrides, no
    `scripted_gui` panels). A `.gui` copy silently couples both mods to upstream
@@ -68,6 +68,10 @@ Seventeen checks, each one asserting a decision recorded in an ADR or the spec:
     fellow subject close no war focus and are no betrayal. The shared war goal
     gate and the friend tests of the focus weights carry the exemption, and no
     focus include calls a friend test that lacks it.
+18. Ticket scenario-engine-regressions/89: the target variant is compared with its
+    number, never with a letter. A HoI4 variable reads a bare word as 0, so a
+    letter holds for the first variant only. Checked in the sources, both in a
+    plain comparison and in the variant argument of the boost macros.
 
 Usage:
     check_acceptance_static.py [mod_dir ...] [--self-test]
@@ -725,6 +729,27 @@ def hierarchy_problems(mod: pathlib.Path) -> list[str]:
     return out
 
 
+VARIANT_LETTER = re.compile(
+    r"(?:sandbox_target_variant\s*(?:==|!=|<=|>=|<|>|=)\s*"
+    r"|\$ai_scenario_focus_boost_variant\(\s*"
+    r"|\$ai_scenario_focus_boost_variant_arc\(\s*\d+\s*,\s*)"
+    r"([A-Za-z]\w*)")
+
+
+def variant_letter_problems(mod: pathlib.Path) -> list[str]:
+    out: list[str] = []
+    for path in sorted(p for ext in ("*.hsl", "*.include", "*.hml") for p in mod.rglob(ext)):
+        rel = path.relative_to(mod)
+        if rel.parts[0] in ("core", ".scratch"):
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            found = VARIANT_LETTER.search(line.split("#", 1)[0])
+            if found:
+                out.append(f"{mod.name}: {rel.as_posix()}:{n}: the target variant is compared "
+                           f"with {found[1]!r}; use its number")
+    return out
+
+
 CHECKS = (
     ("gui", gui_problems),
     ("targeted_modifier", targeted_modifier_problems),
@@ -743,6 +768,7 @@ CHECKS = (
     ("no_war", no_war_problems),
     ("ungated_war", ungated_war_problems),
     ("hierarchy", hierarchy_problems),
+    ("variant_letter", variant_letter_problems),
 )
 CHECKS_BY_NAME = dict(CHECKS)
 
@@ -874,6 +900,19 @@ def negative_self_test() -> int:
         broken("hierarchy", "hierarchy_fellow",
                edit(TRIGGERS, "sandbox_is_fellow_subject_of_PREV()", ""))
         broken("hierarchy", "hierarchy_strict_focus", add_self_target("is_friend_of_ROOT()"))
+
+        def add_variant_line(line: str):
+            def mutate(m: pathlib.Path) -> None:
+                (m / "common/national_focus").mkdir(parents=True, exist_ok=True)
+                (m / "common/national_focus/v.include").write_text(f"        {line}\n", encoding="utf-8")
+            return mutate
+
+        broken("variant_letter", "variant_compare",
+               add_variant_line("global.sandbox_target_variant == b"))
+        broken("variant_letter", "variant_boost",
+               add_variant_line("$ai_scenario_focus_boost_variant(a)"))
+        broken("variant_letter", "variant_boost_arc",
+               add_variant_line("$ai_scenario_focus_boost_variant_arc(4, b)"))
 
         broken("gui", "gui", add_gui)
         broken("targeted_modifier", "targeted_modifier", add_targeted)

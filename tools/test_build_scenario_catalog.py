@@ -1194,7 +1194,7 @@ def test_multi_arc_aggressor_scopes_boosts_and_suppresses() -> None:
     inc = (mod / "common" / "national_focus" / "germany.include").read_text(encoding="utf-8")
     assert "$ai_scenario_focus_boost_arc(1)" in inc
     assert "$ai_scenario_focus_boost_arc(16)" in inc
-    assert "$ai_scenario_focus_boost_variant_arc(16, a)" in inc
+    assert "$ai_scenario_focus_boost_variant_arc(16, 0)" in inc
     assert "$ai_scenario_focus_suppress_arc(16)" in inc
     assert "$ai_scenario_focus_boost()" not in inc
     assert "$ai_scenario_focus_suppress()" not in inc
@@ -1486,14 +1486,57 @@ def test_gated_boost_per_variant() -> None:
         return inc.split(fid)[1].split("focus[id")[0]
 
     assert "$ai_scenario_focus_boost()" in block("GER_shared")
-    assert "$ai_scenario_focus_boost_variant(a)" in block("GER_a1")
-    assert "$ai_scenario_focus_boost_variant(a)" in block("GER_a2")
-    assert "$ai_scenario_focus_boost_variant(b)" in block("GER_b1")
-    assert "$ai_scenario_focus_boost_variant(b)" in block("GER_b2")
-    assert "$ai_scenario_focus_boost_variant(b)" not in block("GER_a1")
+    assert "$ai_scenario_focus_boost_variant(0)" in block("GER_a1")
+    assert "$ai_scenario_focus_boost_variant(0)" in block("GER_a2")
+    assert "$ai_scenario_focus_boost_variant(1)" in block("GER_b1")
+    assert "$ai_scenario_focus_boost_variant(1)" in block("GER_b2")
+    assert "$ai_scenario_focus_boost_variant(1)" not in block("GER_a1")
     assert "$ai_scenario_focus_boost()" not in block("GER_a1").replace(
-        "$ai_scenario_focus_boost_variant(a)", "")
+        "$ai_scenario_focus_boost_variant(0)", "")
     assert run(mod, "--check").returncode == 0
+
+
+def test_boost_index_is_the_engine_index() -> None:
+    # Keys that are not a, b, c: the boost must follow the sorted keys of
+    # `targets`, as the engine code does, and not a letter table.
+    spec = (THREE_SPEC
+            .replace('targets = { a = ["CZE"], b = ["FRA"], c = ["POL"] }',
+                     'targets = { west = ["CZE"], east = ["FRA"], south = ["POL"] }')
+            .replace('variants = ["a"]', 'variants = ["west"]')
+            .replace('variants = ["b", "c"]', 'variants = ["east", "south"]'))
+    mod = make_mod({"three_probe.toml": spec}, graph=VARIANT_GRAPH,
+                   include=VARIANT_INCLUDE, hsl=default_hsl(9))
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    # The engine's own key -> index pairing, read from the variant log lines.
+    keys = {key: int(i) for i, key in re.findall(
+        r"sandbox_target_variant == (\d+):\n\s*\$sandbox_log_sc\(sc_variant, (\w+)\)", gen)}
+    assert keys == {"east": 0, "south": 1, "west": 2}, gen
+    engine = {"FRA": keys["east"], "POL": keys["south"], "CZE": keys["west"]}
+    inc = (mod / "common" / "national_focus" / "germany.include").read_text(encoding="utf-8")
+
+    def gates(fid):
+        block = inc.split(f"focus[id = {fid}]")[1].split("focus[id")[0]
+        return sorted(int(i) for i in re.findall(r"_boost_variant\((\w+)\)", block))
+
+    assert gates("GER_a1") == [engine["CZE"]], inc
+    assert gates("GER_b1") == sorted([engine["FRA"], engine["POL"]]), inc
+
+
+def test_letter_boost_is_replaced_and_build_is_stable() -> None:
+    mod = make_mod({"variant_probe.toml": VARIANT_SPEC}, graph=VARIANT_GRAPH,
+                   include=VARIANT_INCLUDE, hsl=default_hsl(9))
+    assert run(mod).returncode == 0
+    path = mod / "common" / "national_focus" / "germany.include"
+    built = path.read_text(encoding="utf-8")
+    path.write_text(built.replace("_variant(0)", "_variant(a)").replace("_variant(1)", "_variant(b)"),
+                    encoding="utf-8")
+    assert run(mod, "--check").returncode != 0
+    assert run(mod).returncode == 0
+    assert path.read_text(encoding="utf-8") == built
+    assert run(mod).returncode == 0
+    assert path.read_text(encoding="utf-8") == built
 
 
 def test_three_variants_roll_and_tick() -> None:
