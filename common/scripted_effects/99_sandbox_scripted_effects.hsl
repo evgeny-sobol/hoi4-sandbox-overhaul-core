@@ -1210,6 +1210,7 @@ sandbox_honor_book_exit():
     value(1)
     days(1)
   &sandbox_exit_leader = FROM
+  &sandbox_exit_day = global.num_days
   &sandbox_exit_disbanded = 0
   &sandbox_exit_overlord = probe_overlord
   &sandbox_exit_overlord_in = probe_overlord_in
@@ -1233,6 +1234,19 @@ sandbox_honor_excuse_members():
       &sandbox_exit_disbanded = 1
 
 
+# THIS = the leaver, with a pending exit. An outdated one is dropped, any other is
+# judged. The date is tested as well as the flag: the event of a country that
+# stops existing within the hour waits until the country is back, and whether a
+# day flag runs out meanwhile is not known. global.num_days is the game's
+# calendar. A charge booked before the date was stored reads day 0 and is dropped.
+sandbox_honor_settle_exit():
+  probe_exit_age = global.num_days - sandbox_exit_day
+  if probe_exit_age > 1:
+    sandbox_honor_expire_exit()
+  else:
+    sandbox_honor_judge_exit()
+
+
 # THIS = the leaver. Drops or charges its pending exit. Nothing if the leader has
 # disbanded the faction since the call: that goes first, like the dissolved
 # branch at the call, so it uses up no mark and the order of the engine's calls
@@ -1245,7 +1259,7 @@ sandbox_honor_excuse_members():
 # free when it stopped being a subject in the last 8 days and the faction it left
 # is its former overlord's: led by it, still holding it, or left by it within a
 # day.
-sandbox_honor_settle_exit():
+sandbox_honor_judge_exit():
   clr_country_flag(sandbox_honor_exit_pending)
   clr_country_flag(sandbox_honor_exit_fresh)
   probe_from = sandbox_exit_leader
@@ -1329,11 +1343,13 @@ sandbox_honor_note_government_change():
     &sandbox_exit_gov_changed = 1
 
 
-# THIS = a country whose booked charge outlived sandbox_honor_exit_fresh, so its
-# event did not run. Dropped, not charged: by now the marks that tell a forced
-# exit from a walk-out are gone (docs/gdd/Honor System.md "Leaving a faction").
+# THIS = a country whose booked charge outlived sandbox_honor_exit_fresh or is
+# older than a day, so its event did not run in time. Dropped, not charged: by
+# now the marks that tell a forced exit from a walk-out are gone
+# (docs/gdd/Honor System.md "Leaving a faction").
 sandbox_honor_expire_exit():
   clr_country_flag(sandbox_honor_exit_pending)
+  clr_country_flag(sandbox_honor_exit_fresh)
   probe_from = sandbox_exit_leader
   $sandbox_log_leave_skip(honor_leave_skip_expired)
 
