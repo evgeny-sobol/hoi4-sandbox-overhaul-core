@@ -1303,7 +1303,12 @@ LABEL_RE = re.compile(r"\$sandbox_log_sc\((sc_goal|sc_justify),\s*([A-Za-z_0-9]+
 
 
 def render_restraint_hsl(specs: list[tuple[str, dict]]) -> str:
-    """Emit per-target war-restraint ai_strategy blocks for all arc target tags."""
+    """Emit the war-restraint ai_strategy blocks.
+
+    One block per arc target tag, and one reversed block per aggressor tag that
+    holds it back from any other country it holds a war goal on. The reversed
+    `enable` runs in the held country and the strategy lands on `id`.
+    """
     tags: set[str] = set()
     for _, data in specs:
         targets = data.get("targets") or {}
@@ -1338,7 +1343,44 @@ def render_restraint_hsl(specs: list[tuple[str, dict]]) -> str:
             "    value(-200)",
             "",
         ])
+    for agg in sorted(spec_aggressors(specs)):
+        lines.extend([
+            f"{war_goal_hold_name(agg)}:",
+            "  reversed()",
+            "  allowed:",
+            "    always()",
+            "  enable:",
+            f"    country_exists({agg})",
+            f"    {agg}->is_live_scenario_driving_aggressor()",
+            f"    {agg}->has_wargoal_against(PREV)",
+            f"    not has_war_with({agg})",
+            "    not THIS in global.sandbox_targets[]",
+            "    not has_country_flag(sandbox_scenario_war_allowed)",
+            "  abort_when_not_enabled()",
+            "  ai_strategy:",
+            "    type(declare_war)",
+            f"    id({agg})",
+            "    value(-2000)",
+            "  ai_strategy:",
+            "    type(conquer)",
+            f"    id({agg})",
+            "    value(-200)",
+            "",
+        ])
     return "\n".join(lines)
+
+
+def war_goal_hold_name(agg: str) -> str:
+    return f"sandbox_war_goal_hold_{agg}"
+
+
+def war_goal_hold_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
+    """Every arc aggressor has its reversed war-goal hold block on disk."""
+    path = mod_dir / RESTRAINT_HSL_REL
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    have = set(re.findall(r"^(sandbox_war_goal_hold_\w+):\n  reversed\(\)$", text, re.M))
+    return [f"no war-goal hold block for aggressor {agg} ({RESTRAINT_HSL_REL.as_posix()})"
+            for agg in sorted(spec_aggressors(specs)) if war_goal_hold_name(agg) not in have]
 
 
 def expected_labels(specs: list[tuple[str, dict]]) -> dict[str, set[str]]:
@@ -2249,6 +2291,7 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
         errors.append(f"missing generated mechanics ({GEN_HSL_REL.as_posix()}); run build")
     elif have_gen.read_text(encoding="utf-8") != want_gen:
         errors.append(f"stale generated mechanics ({GEN_HSL_REL.as_posix()}); run build")
+    errors.extend(war_goal_hold_errors(mod_dir, specs))
     want_restraint = render_restraint_hsl(specs)
     have_restraint = mod_dir / RESTRAINT_HSL_REL
     if not have_restraint.is_file():

@@ -115,6 +115,7 @@ sandbox_clear_force_assessment_restraint():
   global.&sandbox_scenario_all_restrained = 0
   for cty in every_country():
     clr_country_flag(sandbox_scenario_hold)
+    clr_country_flag(sandbox_scenario_war_allowed)
 
 # Submission and alignment ledgers belong to one arc. Both the initial pick
 # and a repick empty them, or a later arc reads a stale yield or calls a
@@ -226,6 +227,10 @@ sandbox_update_force_assessment():
 # Honorable -> Defensive coalition; non-Honorable -> Offensive coalition.
 # Updates global.sandbox_scenario_buildup, global.sandbox_scenario_all_restrained,
 # per-target sandbox_scenario_hold flags, and monthly sc_balance telemetry.
+# A country that is no target but on which the aggressor holds a war goal is held
+# by default (the reversed ai_strategy of the builder); the same arithmetic sets
+# sandbox_scenario_war_allowed on it when the aggressor is strong enough, and
+# logs sc_war_hold. Such a country touches no target ledger and no global.
 sandbox_update_aggressor_force_assessment():
   sandbox_clear_force_assessment_restraint()
   if global.sandbox_scenario > 0 and global.sandbox_scenario_phase < 3 and global.sandbox_aggressor != 0:
@@ -243,33 +248,7 @@ sandbox_update_aggressor_force_assessment():
           if t != 0:
             if country_exists(var:t):
               fa_live_count += 1
-              pair_off = own_power
-              var:t:
-                pair_def = own_power
-              for other in every_other_country():
-                if not tag(var:t):
-                  in_off = 0
-                  if is_in_faction_with(PREV) or is_subject_of(PREV) or THIS in global.sandbox_joiners[]:
-                    in_off = 1
-                  in_def = 0
-                  if is_in_faction_with(var:t) or is_subject_of(var:t) or has_guaranteed(var:t):
-                    in_def = 1
-                  var:t:
-                    if is_subject_of(PREV):
-                      in_def = 1
-                  if in_off == 1 and in_def == 1:
-                    if is_honored_leader():
-                      pair_def += own_power
-                    else:
-                      pair_off += own_power
-                  elif in_off == 1:
-                    pair_off += own_power
-                  elif in_def == 1:
-                    pair_def += own_power
-              pair_def_safe = pair_def
-              if pair_def_safe < 1:
-                pair_def_safe = 1
-              pair_ratio = pair_off / pair_def_safe
+              $sandbox_pair_assessment()
               pair_hold = 0
               if pair_ratio < fa_thr:
                 pair_hold = 1
@@ -299,5 +278,20 @@ sandbox_update_aggressor_force_assessment():
                 log("#sandbox [GetDateText] [THIS.GetTag] sc_balance target=[?sandbox_bal_target.GetTag] off=[?sandbox_bal_off|.1] def=[?sandbox_bal_def|.1] ratio=[?sandbox_bal_ratio|.2] thr=[?fa_thr|.2] buildup=[?global.sandbox_scenario_buildup|.0] hold=[?sandbox_bal_hold|.0] sc=[?global.sandbox_scenario|.0] phase=[?global.sandbox_scenario_phase|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed]")
       if fa_live_count > 0 and fa_hold_count == fa_live_count:
         global.&sandbox_scenario_all_restrained = 1
+      var:global.sandbox_aggressor:
+        fa_goal_countries[] = null
+        for cty in every_other_country():
+          if PREV->has_wargoal_against(PREV) and not has_war_with(PREV) and not THIS in global.sandbox_targets[]:
+            fa_goal_countries[].add(THIS)
+        for t, j in fa_goal_countries[]:
+          $sandbox_pair_assessment()
+          fa_goal_country = t
+          fa_goal_hold = 1
+          if pair_ratio >= fa_thr:
+            fa_goal_hold = 0
+            var:t:
+              set_country_flag(sandbox_scenario_war_allowed)
+          if fa_log_balance == 1 and is_sandbox_mode_on() and has_global_flag(sandbox_log_scenarios):
+            log("#sandbox [GetDateText] [THIS.GetTag] sc_war_hold target=[?fa_goal_country.GetTag] off=[?pair_off|.1] def=[?pair_def|.1] ratio=[?pair_ratio|.2] thr=[?fa_thr|.2] hold=[?fa_goal_hold|.0] sc=[?global.sandbox_scenario|.0] phase=[?global.sandbox_scenario_phase|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed]")
 
 

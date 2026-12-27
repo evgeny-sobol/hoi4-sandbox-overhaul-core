@@ -2260,6 +2260,27 @@ def test_derail_and_gate_share_the_capitulated_test() -> None:
     assert TOOL.read_text(encoding="utf-8").count("has_capitulated()") == 1
 
 
+def test_war_goal_hold_block_per_aggressor() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    path = mod / "common" / "ai_strategy" / "99_sandbox_scenario_restraint_gen.hsl"
+    text = path.read_text(encoding="utf-8")
+    assert text.count("sandbox_war_goal_hold_GER:\n  reversed()\n") == 1, text
+    block = text[text.index("sandbox_war_goal_hold_GER:"):]
+    for line in ("    GER->has_wargoal_against(PREV)\n",
+                 "    not has_war_with(GER)\n",
+                 "    not THIS in global.sandbox_targets[]\n",
+                 "    not has_country_flag(sandbox_scenario_war_allowed)\n",
+                 "    id(GER)\n    value(-2000)\n",
+                 "    id(GER)\n    value(-200)\n"):
+        assert line in block, block
+    # A file from before the rule: only the per-target blocks.
+    path.write_text(text[:text.index("sandbox_war_goal_hold_GER:")], encoding="utf-8")
+    r = run(mod, "--check")
+    assert r.returncode != 0
+    assert "no war-goal hold block for aggressor GER" in r.stdout + r.stderr
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

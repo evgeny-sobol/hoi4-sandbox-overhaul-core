@@ -667,6 +667,39 @@ macro force_assessment_factory_weight():
 macro compute_own_power():
   &own_power = num_battalions / 10 + $force_assessment_factory_weight() * num_of_military_factories
 
+# Coalition arithmetic of one aggressor-country pair (ADR-0013). Scope: the live
+# aggressor; `t` is the other country. Sets the temps pair_off, pair_def and
+# pair_ratio. Allies or Join lever members that also guarantee, ally or are
+# subject of `t` go by Honor: honorable -> defence, else offence.
+macro sandbox_pair_assessment():
+  pair_off = own_power
+  var:t:
+    pair_def = own_power
+  for other in every_other_country():
+    if not tag(var:t):
+      in_off = 0
+      if is_in_faction_with(PREV) or is_subject_of(PREV) or THIS in global.sandbox_joiners[]:
+        in_off = 1
+      in_def = 0
+      if is_in_faction_with(var:t) or is_subject_of(var:t) or has_guaranteed(var:t):
+        in_def = 1
+      var:t:
+        if is_subject_of(PREV):
+          in_def = 1
+      if in_off == 1 and in_def == 1:
+        if is_honored_leader():
+          pair_def += own_power
+        else:
+          pair_off += own_power
+      elif in_off == 1:
+        pair_off += own_power
+      elif in_def == 1:
+        pair_def += own_power
+  pair_def_safe = pair_def
+  if pair_def_safe < 1:
+    pair_def_safe = 1
+  pair_ratio = pair_off / pair_def_safe
+
 # Smooth 0.0 -> 1.0 -> 1.25 force-assessment curve from offensive/defensive ratio:
 #   <= 0.5   : 0.0
 #   0.5..1.0 : linear 0.0..1.0
