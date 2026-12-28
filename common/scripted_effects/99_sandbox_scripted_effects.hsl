@@ -2411,28 +2411,38 @@ sandbox_economic_embargo_review():
           var:t:
             if is_embargoed_by(PREV):
               sandbox_ec_live = 1
-          if sandbox_ec_live == 0 or has_war_with(var:t):
+          if has_war_with(var:t):
             reason = 4
+          elif sandbox_ec_live == 0:
+            reason = 5
           elif is_ally_with(var:t) or is_in_faction_with(var:t) or has_non_aggression_pact_with(var:t):
             reason = 3
           elif held >= 6 and not $is_rivalry_at_least(var:t, 60):
             reason = 2
-        if reason == 4:
-          # The slot is dropped without a lift and without a cooldown: the game
-          # no longer has the embargo (ticket 104), or the two countries are at
-          # war (ticket 106). An embargo the game still shows (sent during the
-          # war, or in an older save) is broken first, so that it does not
-          # outlive the war with no ledger entry. A country that is at war with
-          # us is not us, so break_embargo never gets a self-tag here.
-          if sandbox_ec_live == 1:
-            break_embargo(var:t)
+        if reason == 4 or reason == 5:
+          # No lift in either case. 4: the two countries are at war (ticket 106).
+          # An embargo the game still shows (sent during the war, or in an older
+          # save) is broken first, so that it does not outlive the war with no
+          # ledger entry; a country at war with us is not us, so break_embargo
+          # never gets a self-tag here. There is no pause after a war. 5: the
+          # game no longer has the embargo and there is no war (ticket 107):
+          # the same pause as after a lift, or it is sent again at once.
+          if reason == 4:
+            if sandbox_ec_live == 1:
+              break_embargo(var:t)
+          else:
+            sandbox_ec_tag = t
+            sandbox_economic_embargo_cooldown_add()
           sandbox_log_other = t
           sandbox_log_old = held
           sandbox_log_new = 0
           sandbox_log_delta = 0 - held
           sandbox_log_age = held
           sandbox_log_slot = i
-          $sandbox_log_economic(ec_embargo_ledger_cleared)
+          if reason == 4:
+            $sandbox_log_economic(ec_embargo_ledger_cleared)
+          else:
+            $sandbox_log_economic(ec_embargo_dropped)
           &embargoes[i] = 0
           &embargo_since[i] = 0
         elif reason != 0:
