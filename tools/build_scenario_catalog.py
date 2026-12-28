@@ -639,18 +639,8 @@ def _excluded_focuses(items: list[tuple], negated: bool = False) -> list[str]:
     return found
 
 
-def load_tree(tree_path: Path) -> Tree:
-    """Focus -> (prerequisite blocks, mutually exclusive focuses, focuses its
-    `available` rules out).
-
-    Read from the compiled tree, not the Mermaid graph: the graph merges every
-    `prerequisite` block into one edge set, and the closed path test needs the
-    difference between AND (separate blocks) and OR (one block). Mutual
-    exclusion is made symmetric; an `available` exclusion stays one-way.
-    """
-    text = tree_path.read_text(encoding="utf-8-sig", errors="replace")
-    text = TREE_NOISE_RE.sub(lambda m: '""' if m.group(0).startswith('"') else "", text)
-    tree: Tree = {}
+def _focus_blocks(text: str):
+    """(focus id, body) of every focus of a compiled tree, noise removed."""
     for match in TREE_OPEN_RE.finditer(text):
         depth, end = 0, len(text)
         for i in range(match.end() - 1, len(text)):
@@ -663,15 +653,59 @@ def load_tree(tree_path: Path) -> Tree:
                     break
         block = text[match.end():end]
         ident = TREE_ID_RE.search(block)
-        if not ident:
+        if ident:
+            yield ident.group(1), block
+
+
+def _is_bare_zero(value: object) -> bool:
+    """A `modifier` block that holds `factor = 0` and no condition."""
+    if not isinstance(value, list) or len(value) != 1:
+        return False
+    key, factor = value[0]
+    return key.lower() == "factor" and isinstance(factor, str) and factor.strip("0.") == ""
+
+
+def zero_weight_errors(mod_dir: Path, expected: dict, stems: dict[str, str]) -> list[str]:
+    """A boosted focus whose compiled `ai_will_do` has an unconditional zero:
+    the game honours it over the boost, so the AI never takes the focus."""
+    errors: list[str] = []
+    for agg, boosted in sorted(expected.items()):
+        path = tree_path_for(mod_dir, agg, stems.get(agg))
+        if not path.is_file():
             continue
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+        text = TREE_NOISE_RE.sub(lambda m: '""' if m.group(0).startswith('"') else "", text)
+        for focus, block in _focus_blocks(text):
+            if focus not in boosted:
+                continue
+            items, _end = _parse_items(TREE_TOKEN_RE.findall(block))
+            if any(k.lower() == "modifier" and _is_bare_zero(v)
+                   for key, value in items if key.lower() == "ai_will_do" and isinstance(value, list)
+                   for k, v in value):
+                errors.append(f"{path.name}: {focus!r} is on an arc path and has an unconditional zero in ai_will_do")
+    return errors
+
+
+def load_tree(tree_path: Path) -> Tree:
+    """Focus -> (prerequisite blocks, mutually exclusive focuses, focuses its
+    `available` rules out).
+
+    Read from the compiled tree, not the Mermaid graph: the graph merges every
+    `prerequisite` block into one edge set, and the closed path test needs the
+    difference between AND (separate blocks) and OR (one block). Mutual
+    exclusion is made symmetric; an `available` exclusion stays one-way.
+    """
+    text = tree_path.read_text(encoding="utf-8-sig", errors="replace")
+    text = TREE_NOISE_RE.sub(lambda m: '""' if m.group(0).startswith('"') else "", text)
+    tree: Tree = {}
+    for ident, block in _focus_blocks(text):
         groups = [TREE_REF_RE.findall(g) for g in TREE_PREREQ_RE.findall(block)]
         mutex = [f for g in TREE_MUTEX_RE.findall(block) for f in TREE_REF_RE.findall(g)]
         items, _end = _parse_items(TREE_TOKEN_RE.findall(block))
         ruled_out = [f for key, value in items if key.lower() == "available" and isinstance(value, list)
                      for f in _excluded_focuses(value)]
         excluded = [f for f in dict.fromkeys(ruled_out) if f not in mutex]
-        tree[ident.group(1)] = ([g for g in groups if g], mutex, excluded)
+        tree[ident] = ([g for g in groups if g], mutex, excluded)
     for focus, (_groups, mutex, _excluded) in list(tree.items()):
         for other in mutex:
             if other in tree and focus not in tree[other][1]:
@@ -2359,6 +2393,7 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     expected, gerrs = expected_boosts(mod_dir, specs)
     errors.extend(gerrs)
     suppressed = expected_suppress(specs)
+    errors.extend(zero_weight_errors(mod_dir, expected, stems))
     errors.extend(coverage(mod_dir, specs))
     errors.extend(offer_errors(mod_dir, specs))
     errors.extend(release_hook_errors(mod_dir, specs))

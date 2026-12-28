@@ -2445,6 +2445,22 @@ def test_hand_kept_source_takes_the_splices() -> None:
     assert run(mod, "--check").returncode == 0
 
 
+def test_unconditional_zero_on_a_boosted_focus_fails_check() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    tree = mod / "common" / "national_focus" / "germany.txt"
+    plain = tree.read_text(encoding="utf-8")
+    head = "id = GER_anschluss\n"
+    assert head in plain
+    zero = "\t\tai_will_do = {\n\t\t\tfactor = 1\n\t\t\tmodifier = { factor = 0 %s}\n\t\t}\n"
+    tree.write_text(plain.replace(head, head + zero % ""), encoding="utf-8")
+    r = run(mod, "--check")
+    assert r.returncode == 1 and "unconditional zero" in r.stdout, r.stdout
+    tree.write_text(plain.replace(head, head + zero % "is_sandbox_mode_on = no "), encoding="utf-8")
+    r = run(mod, "--check")
+    assert r.returncode == 0, r.stdout
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0
