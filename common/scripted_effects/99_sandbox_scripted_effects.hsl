@@ -5,8 +5,8 @@ initialize_country_for_sandbox_mode():
   &rivalry[].resize(3)
   # Economic posture state (spec .scratch/economic-posture, "State and limits"):
   # the bounded ledger of our own embargoes, the re-embargo cooldown and the
-  # once-a-year licence stamp. Bounded exactly like rivals[]; the engine has no
-  # reverse query for our embargoes.
+  # once-a-year licence stamp. Bounded exactly like rivals[]; the engine keeps no
+  # list of our embargoes, and is_embargoed_by answers for one known target only.
   &embargoes[].resize(3)
   &embargo_since[].resize(3)
   &embargo_cooldown[].resize(3)
@@ -2406,11 +2406,31 @@ sandbox_economic_embargo_review():
         reason = 0
         if not country_exists(var:t):
           reason = 1
-        elif is_ally_with(var:t) or is_in_faction_with(var:t) or has_non_aggression_pact_with(var:t):
-          reason = 3
-        elif held >= 6 and not $is_rivalry_at_least(var:t, 60):
-          reason = 2
-        if reason != 0:
+        else:
+          sandbox_ec_live = 0
+          var:t:
+            if is_embargoed_by(PREV):
+              sandbox_ec_live = 1
+          if sandbox_ec_live == 0:
+            reason = 4
+          elif is_ally_with(var:t) or is_in_faction_with(var:t) or has_non_aggression_pact_with(var:t):
+            reason = 3
+          elif held >= 6 and not $is_rivalry_at_least(var:t, 60):
+            reason = 2
+        if reason == 4:
+          # The ledger holds an embargo the game no longer has, usually because
+          # the two countries went to war, which ends it (ticket 104): forget it
+          # without a lift and without a cooldown.
+          sandbox_log_other = t
+          sandbox_log_old = held
+          sandbox_log_new = 0
+          sandbox_log_delta = 0 - held
+          sandbox_log_age = held
+          sandbox_log_slot = i
+          $sandbox_log_economic(ec_embargo_ledger_cleared)
+          &embargoes[i] = 0
+          &embargo_since[i] = 0
+        elif reason != 0:
           # Defence in depth (issue 03): a stale self-tag must not reach
           # break_embargo, which errors with "can't have a relation to yourself".
           if not tag(var:t):
@@ -2446,13 +2466,17 @@ sandbox_economic_embargo_review():
 
 
 # Temp: sandbox_ec_tag. Record a six-month re-embargo cooldown for it in the
-# first free ledger slot.
+# first free ledger slot. The caller walks its own slots with `i`, so this walk
+# has a variable of its own (ticket 104). No `break`: the effect runs once per
+# lift, and nothing sets a break variable back.
 sandbox_economic_embargo_cooldown_add():
-  for i in range(3):
-    if embargo_cooldown[i] == 0:
-      &embargo_cooldown[i] = sandbox_ec_tag
-      &embargo_cooldown_month[i] = months_elapsed
-      break
+  sandbox_ec_recorded = 0
+  for sandbox_ec_slot in range(3):
+    if sandbox_ec_recorded == 0:
+      if embargo_cooldown[sandbox_ec_slot] == 0:
+        &embargo_cooldown[sandbox_ec_slot] = sandbox_ec_tag
+        &embargo_cooldown_month[sandbox_ec_slot] = months_elapsed
+        sandbox_ec_recorded = 1
 
 
 # Send at most one embargo a month: the first slot at Feud whose target exists,

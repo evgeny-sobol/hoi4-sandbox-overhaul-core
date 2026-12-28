@@ -359,7 +359,8 @@ macro can_act_hostile_towards(_tag_):
   not has_non_aggression_pact_with(_tag_)
 
 # Our own embargo ledger holds _tag_ (three-slot bound, issue 03). The engine
-# has no reverse query for our embargoes, so the ledger is the only source.
+# keeps no list of our embargoes (is_embargoed_by answers for one known target),
+# so the ledger is our record of whom we embargo.
 macro is_embargoed_by_us(_tag_):
   OR:
     embargoes[0] == _tag_
