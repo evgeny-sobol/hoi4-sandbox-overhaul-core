@@ -2411,16 +2411,21 @@ sandbox_economic_embargo_review():
           var:t:
             if is_embargoed_by(PREV):
               sandbox_ec_live = 1
-          if sandbox_ec_live == 0:
+          if sandbox_ec_live == 0 or has_war_with(var:t):
             reason = 4
           elif is_ally_with(var:t) or is_in_faction_with(var:t) or has_non_aggression_pact_with(var:t):
             reason = 3
           elif held >= 6 and not $is_rivalry_at_least(var:t, 60):
             reason = 2
         if reason == 4:
-          # The ledger holds an embargo the game no longer has, usually because
-          # the two countries went to war, which ends it (ticket 104): forget it
-          # without a lift and without a cooldown.
+          # The slot is dropped without a lift and without a cooldown: the game
+          # no longer has the embargo (ticket 104), or the two countries are at
+          # war (ticket 106). An embargo the game still shows (sent during the
+          # war, or in an older save) is broken first, so that it does not
+          # outlive the war with no ledger entry. A country that is at war with
+          # us is not us, so break_embargo never gets a self-tag here.
+          if sandbox_ec_live == 1:
+            break_embargo(var:t)
           sandbox_log_other = t
           sandbox_log_old = held
           sandbox_log_new = 0
@@ -2499,7 +2504,9 @@ sandbox_economic_embargo_send():
           r = rivalry[i]
           if t != 0:
             if r >= 75:
-              if $can_act_hostile_towards(var:t):
+              # A war enemy does not trade with us, so an embargo on it only
+              # takes a slot (ticket 106). The walk goes on to the next rival.
+              if $can_act_hostile_towards(var:t) and not has_war_with(var:t):
                 if not $is_embargoed_by_us(var:t):
                   if not $embargo_cooldown_holds(var:t):
                     # Defence in depth (issue 03): the scorers exclude the
