@@ -543,10 +543,14 @@ sandbox_cw_kin_candidate:
 # closes the focuses that follow it.
 sandbox_romanov_path_lost:
   OR:
-    AND:
-      not has_completed_focus(SOV_beaten_but_not_defeated)
-      raw check_variable: { SOV_great_purge_counter > 0 }
+    sandbox_romanov_purged()
     SOV_soviet_civil_war_not_started(no)
+
+# The Great Purge part alone, named by arc 17/19 as `gate.hold_lost`: it ends a
+# held arc, so the arc's own civil war must not make it true.
+sandbox_romanov_purged:
+  not has_completed_focus(SOV_beaten_but_not_defeated)
+  raw check_variable: { SOV_great_purge_counter > 0 }
 
 # monarchical_great_britain: Edward VIII gave up the throne without the
 # director's grant.

@@ -892,7 +892,7 @@ def test_suppress_overrides_boost_closure() -> None:
 def test_hold_gate_generates_hold_block() -> None:
     spec = GOOD_SPEC.replace(
         'notes = "Rationale."',
-        'notes = "Rationale."\n\n[gate]\nhold_ideology = "neutrality"\nhold_max_months = 30\nhold_reason = "no_regime_change"')
+        'notes = "Rationale."\n\n[gate]\nhold_ideology = "neutrality"\nhold_focus = "GER_anschluss"\nhold_max_months = 30\nhold_reason = "no_regime_change"')
     mod = make_mod({"axis_expansion.toml": spec})
     assert run(mod).returncode == 0
     gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
@@ -900,6 +900,147 @@ def test_hold_gate_generates_hold_block() -> None:
     assert "global.&sandbox_scenario_hold_months += 1" in gen
     assert "$sandbox_log_sc(sc_derail, no_regime_change)" in gen
     assert run(mod, "--check").returncode == 0
+
+
+# Variant a goes on to GER_left_end, variant b to GER_right_end. GER_fork closes
+# the trunk before the government, GER_abandon closes both ends behind it.
+HELD_TREE = """\
+focus_tree = {
+\tfocus = { id = GER_fork mutually_exclusive = { focus = GER_government } }
+\tfocus = { id = GER_government }
+\tfocus = { id = GER_abandon mutually_exclusive = { focus = GER_both } }
+\tfocus = {
+\t\tid = GER_both
+\t\tprerequisite = { focus = GER_government }
+\t}
+\tfocus = { id = GER_no_left mutually_exclusive = { focus = GER_left_end } }
+\tfocus = {
+\t\tid = GER_left_end
+\t\tprerequisite = { focus = GER_both }
+\t}
+\tfocus = {
+\t\tid = GER_right_end
+\t\tprerequisite = { focus = GER_both }
+\t}
+}
+"""
+
+HELD_GATE = ('[gate]\nhold_ideology = "neutrality"\nhold_focus = "GER_government"\n'
+             'hold_max_months = 30\nhold_reason = "no_regime_change"')
+
+HELD_SPEC = GOOD_SPEC.split("[[paths]]")[0].replace("[ladder]", HELD_GATE + "\n\n[ladder]") + """\
+[[paths]]
+variants = ["a"]
+focuses = ["GER_government", "GER_both", "GER_left_end"]
+
+[[paths]]
+variants = ["b"]
+focuses = ["GER_government", "GER_both", "GER_right_end"]
+"""
+
+
+def _holds(trigger_text: str, name: str, completed: set[str]) -> bool:
+    """Evaluate a generated trigger of has_completed_focus / AND / OR lines."""
+    block = trigger_text.split(f"{name}():\n", 1)[1].split("\n\n")[0]
+    lines = [(len(line) - len(line.lstrip()), line.strip()) for line in block.splitlines()]
+
+    def node(i: int) -> tuple[bool, int]:
+        indent, text = lines[i]
+        if text in ("OR:", "AND:"):
+            values, i = [], i + 1
+            while i < len(lines) and lines[i][0] > indent:
+                value, i = node(i)
+                values.append(value)
+            return (any if text == "OR:" else all)(values), i
+        negated = text.startswith("not ")
+        focus = text.removeprefix("not ").removeprefix("has_completed_focus(").removesuffix(")")
+        assert text.removeprefix("not ").startswith("has_completed_focus("), text
+        return (focus in completed) != negated, i + 1
+
+    return node(0)[0]
+
+
+def _build_held(spec: str = HELD_SPEC) -> tuple[str, str, Path]:
+    mod = make_mod({"axis_expansion.toml": spec}, tree=HELD_TREE)
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    triggers = (mod / "common" / "scripted_triggers"
+                / "99_sandbox_scenario_path_gen.hsl").read_text(encoding="utf-8")
+    return gen, triggers, mod
+
+
+def test_held_arc_with_closed_path_ends_with_its_own_reason() -> None:
+    gen, triggers, mod = _build_held()
+    assert ("    if global.sandbox_scenario_had_government == 0 and GER->sandbox_axis_government_closed():\n"
+            "      global.&sandbox_scenario_phase = 3\n"
+            "      $sandbox_log_sc(sc_derail, path_closed)\n"
+            "      $sandbox_log_sc(sc_end, path_closed)\n") in gen, gen
+    assert ("    elif global.sandbox_scenario_had_government == 1 and global.sandbox_target_variant == 1"
+            " and GER->sandbox_axis_variant_b_closed():\n") in gen, gen
+    assert "      global.&sandbox_scenario_had_government = 1\n" in gen
+    assert _holds(triggers, "sandbox_axis_government_closed", {"GER_fork"})
+    # behind the government: only the arc that has had it looks there
+    assert not _holds(triggers, "sandbox_axis_government_closed", {"GER_abandon"})
+    assert _holds(triggers, "sandbox_axis_variant_a_closed", {"GER_government", "GER_abandon"})
+    assert run(mod, "--check").returncode == 0
+
+
+def test_held_arc_with_open_path_waits_and_unheld_arc_is_untouched() -> None:
+    gen, triggers, _mod = _build_held()
+    for name in ("sandbox_axis_government_closed", "sandbox_axis_variant_a_closed"):
+        assert not _holds(triggers, name, set())
+    assert ("    if global.sandbox_scenario_phase < 3 and global.sandbox_scenario_hold_months >= 30:\n") in gen
+    # the closed tests sit inside the branch of the wrong government only
+    held = gen.split("gen_axis_expansion_derail():\n")[1]
+    assert held.index("has_government(neutrality)") < held.index("path_closed") < held.index("  else:")
+    plain = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(plain).returncode == 0
+    text = (plain / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert "path_closed)" not in text and "had_government" not in text
+
+
+def test_closed_path_of_the_other_variant_does_not_end_the_arc() -> None:
+    _gen, triggers, _mod = _build_held()
+    taken = {"GER_government", "GER_no_left"}
+    assert _holds(triggers, "sandbox_axis_variant_a_closed", taken)
+    assert not _holds(triggers, "sandbox_axis_variant_b_closed", taken)
+    assert not _holds(triggers, "sandbox_axis_government_closed", taken)
+
+
+def test_completed_focus_is_never_closed_and_civil_war_is_not_read() -> None:
+    """The civil war of the path, fought before the government is there, ends
+    nothing: the tests read completed forks and `hold_lost` only."""
+    _gen, triggers, _mod = _build_held()
+    assert not _holds(triggers, "sandbox_axis_government_closed", {"GER_government", "GER_fork"})
+    body = triggers.split("sandbox_axis_government_closed():\n")[1].split("\n\n")[0]
+    assert "civil" not in body and "focus_progress" not in body, body
+
+
+def test_hold_lost_joins_the_government_test() -> None:
+    mod = make_mod({"axis_expansion.toml": HELD_SPEC.replace(
+        'hold_max_months = 30', 'hold_lost = "sandbox_axis_lost"\nhold_max_months = 30')}, tree=HELD_TREE)
+    r = run(mod)
+    assert r.returncode == 1 and "gate.hold_lost trigger 'sandbox_axis_lost' is not defined" in r.stdout, r.stdout
+    (mod / "common" / "scripted_triggers").mkdir(parents=True, exist_ok=True)
+    (mod / "common" / "scripted_triggers" / "hand.hsl").write_text("sandbox_axis_lost:\n  always(yes)\n",
+                                                                   encoding="utf-8")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    triggers = (mod / "common" / "scripted_triggers"
+                / "99_sandbox_scenario_path_gen.hsl").read_text(encoding="utf-8")
+    assert "sandbox_axis_government_closed():\n  OR:\n    sandbox_axis_lost()\n" in triggers, triggers
+
+
+def test_hold_focus_is_required_and_on_every_variant_path() -> None:
+    r = run(make_mod({"axis_expansion.toml": HELD_SPEC.replace('hold_focus = "GER_government"\n', "")},
+                     tree=HELD_TREE))
+    assert r.returncode == 1 and "gate.hold_focus must name" in r.stdout, r.stdout
+    r = run(make_mod({"axis_expansion.toml": HELD_SPEC.replace(
+        'hold_focus = "GER_government"', 'hold_focus = "GER_left_end"')}, tree=HELD_TREE))
+    assert r.returncode == 1 and "not on the path of variant(s) b" in r.stdout, r.stdout
+    r = run(make_mod({"axis_expansion.toml": support_spec(SUPPORT_HOLD + '\nhold_focus = "GER_anschluss"')}))
+    assert r.returncode == 1 and "goes with gate.hold_ideology only" in r.stdout, r.stdout
 
 
 def test_hold_gate_partial_fields_fail() -> None:
@@ -942,7 +1083,7 @@ def test_support_hold_generates_latched_block_and_trigger() -> None:
 
 def test_ideology_hold_has_no_latch() -> None:
     mod = make_mod({"axis_expansion.toml": support_spec(
-        'hold_ideology = "neutrality"\nhold_max_months = 30\nhold_reason = "no_regime_change"')})
+        'hold_ideology = "neutrality"\nhold_focus = "GER_anschluss"\nhold_max_months = 30\nhold_reason = "no_regime_change"')})
     assert run(mod).returncode == 0
     gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
     assert "hold_passed" not in gen
@@ -1174,7 +1315,7 @@ def test_civil_war_max_months_declared_stamps_value() -> None:
 def test_civil_war_max_months_with_hold_stamps_value() -> None:
     spec = GOOD_SPEC.replace(
         'notes = "Rationale."',
-        'notes = "Rationale."\n\n[gate]\nhold_ideology = "neutrality"'
+        'notes = "Rationale."\n\n[gate]\nhold_ideology = "neutrality"\nhold_focus = "GER_anschluss"'
         '\nhold_max_months = 30\nhold_reason = "no_regime_change"'
         '\ncivil_war_max_months = 18')
     mod = make_mod({"axis_expansion.toml": spec})
@@ -1864,7 +2005,7 @@ def test_grant_keep_focus_outside_tree_fails() -> None:
 def test_grant_with_hold_gate_fails() -> None:
     spec = GRANT_SPEC.replace(
         "[ladder]",
-        '[gate]\nhold_ideology = "neutrality"\nhold_max_months = 30\nhold_reason = "no_regime_change"\n\n[ladder]')
+        '[gate]\nhold_ideology = "neutrality"\nhold_focus = "GER_anschluss"\nhold_max_months = 30\nhold_reason = "no_regime_change"\n\n[ladder]')
     r = run(make_mod({"axis_expansion.toml": spec}))
     assert r.returncode == 1 and "cannot be combined with a hold gate" in r.stdout, r.stdout
 

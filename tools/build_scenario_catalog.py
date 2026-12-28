@@ -136,6 +136,25 @@ def hold_passed_name(key: str) -> str:
     return f"sandbox_{key}_hold_passed"
 
 
+def hold_focus_errors(name: str, data: dict, graph_path: Path, brings: str) -> list[str]:
+    """The focus that brings the government must be on the path of every
+    variant, or among the prerequisites of that path."""
+    targets, paths = data.get("targets"), data.get("paths")
+    if not isinstance(targets, dict) or not isinstance(paths, list):
+        return []
+    prereq, _excl = load_graph(graph_path)
+    missing = []
+    for variant in sorted(targets):
+        keys = [f for path in paths if isinstance(path, dict) and variant in path.get("variants", targets)
+                for f in path.get("focuses") or []]
+        if brings not in set(keys) | full_closure(keys, prereq):
+            missing.append(variant)
+    if not missing:
+        return []
+    return [f"{name}: gate.hold_focus {brings!r} is not on the path of variant(s) {', '.join(missing)}"
+            " nor among its prerequisites"]
+
+
 def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] | None) -> list[str]:
     errors: list[str] = []
 
@@ -260,6 +279,14 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
                     errors.append(f"{name}: gate hold fields come as a set {hold_keys}")
             if "hold_ideology" in gate and not isinstance(gate.get("hold_ideology"), str):
                 errors.append(f"{name}: gate.hold_ideology must be a string")
+            for field in ("hold_focus", "hold_lost"):
+                if field in gate and not ideology_form:
+                    errors.append(f"{name}: gate.{field} goes with gate.hold_ideology only")
+            if "hold_lost" in gate and not (isinstance(gate["hold_lost"], str)
+                                            and FUNC_NAME_RE.match(gate["hold_lost"])):
+                errors.append(f"{name}: gate.hold_lost must be a scripted trigger name")
+            if ideology_form and isinstance(data.get("number"), int) and not isinstance(gate.get("hold_focus"), str):
+                errors.append(f"{name}: gate.hold_focus must name the focus that brings the government")
             if support_form:
                 if gate.get("hold_support") not in SUPPORT_IDEOLOGIES:
                     errors.append(f"{name}: gate.hold_support must be one of {SUPPORT_IDEOLOGIES}")
@@ -390,6 +417,9 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
             passed = gate.get("hold_support_focus") if isinstance(gate, dict) else None
             if isinstance(passed, str) and passed not in graph_ids:
                 errors.append(f"{name}: gate.hold_support_focus {passed!r} not in {graph_path.name}")
+            brings = gate.get("hold_focus") if isinstance(gate, dict) else None
+            if isinstance(brings, str):
+                errors.extend(hold_focus_errors(name, data, graph_path, brings))
 
     skip_if = data.get("skip_if", None)
     if skip_if is not None:
@@ -935,6 +965,12 @@ def render_path_triggers(specs: list[tuple[str, dict]], trees: dict[str, Tree]) 
             out.append("  OR:")
             out.extend(_taken(grant[1], "    "))
             out.append("")
+        brings, variants = hold_closed_sets(data, trees[data["aggressor"]])
+        lost = gate.get("hold_lost") if isinstance(gate, dict) else None
+        if brings or lost:
+            out.extend(_held_closed_trigger(government_closed_name(key), brings, lost))
+        for variant, closed in variants.items():
+            out.extend(_held_closed_trigger(variant_closed_name(key, variant), closed))
         sets = arc_closing_sets(data, trees[data["aggressor"]])
         if sets:
             out.append(f"{path_gate_name(key)}():")
@@ -950,6 +986,58 @@ def render_path_triggers(specs: list[tuple[str, dict]], trees: dict[str, Tree]) 
                     out.extend(_closed_by(member, "      "))
             out.append("")
     return "\n".join(out).rstrip() + "\n"
+
+
+def government_closed_name(key: str) -> str:
+    return f"sandbox_{key}_government_closed"
+
+
+def variant_closed_name(key: str, variant: str) -> str:
+    return f"sandbox_{key}_variant_{variant}_closed"
+
+
+def _closed_behind(tree: Tree, keys: list[str]) -> list[tuple[frozenset[str], list[str]]]:
+    """Closing sets of the key focuses, each with the keys it closes."""
+    closers = focus_closers(tree, exclusions=True)
+    return [(closing, [k for k in keys if any(c <= closing for c in closers.get(k, []))])
+            for closing in closing_sets(tree, keys)]
+
+
+def hold_closed_sets(data: dict, tree: Tree) -> tuple[list, dict[str, list]]:
+    """What ends a held arc before its `hold_ideology` regime can come: the
+    closing sets of `gate.hold_focus` while the arc has not had the government,
+    and those of the whole path of each variant once it has had it."""
+    gate = data.get("gate")
+    if not isinstance(gate, dict) or "hold_focus" not in gate:
+        return [], {}
+    variants: dict[str, list] = {}
+    for variant in variant_keys(data):
+        keys = [f for vs, focuses, _after in path_entries(data) if variant in vs for f in focuses]
+        sets = _closed_behind(tree, list(dict.fromkeys(keys)))
+        if sets:
+            variants[variant] = sets
+    return _closed_behind(tree, [gate["hold_focus"]]), variants
+
+
+def _held_closed_trigger(name: str, sets: list, lost: str | None = None) -> list[str]:
+    """Completed focuses only: a focus being taken can still be cancelled. A
+    focus that is already completed is never closed."""
+    out = [f"{name}():", "  OR:"]
+    if lost:
+        out.append(f"    {lost}()")
+    for closing, closed in sets:
+        out.append("    AND:")
+        for member in sorted(closing):
+            taken, _, unless = member.partition("!")
+            out.append(f"      has_completed_focus({taken})")
+            if unless and [unless] != closed:
+                out.append(f"      not has_completed_focus({unless})")
+        if len(closed) == 1:
+            out.append(f"      not has_completed_focus({closed[0]})")
+        else:
+            out.append("      OR:")
+            out.extend(f"        not has_completed_focus({focus})" for focus in closed)
+    return out + [""]
 
 
 def graph_path_for(mod_dir: Path, aggressor: str, stem: str | None = None) -> Path:
@@ -1687,7 +1775,8 @@ def _capitulated(aggressor: str) -> str:
 
 
 def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], gate: dict | None = None,
-                  key: str | None = None) -> list[str]:
+                  key: str | None = None, tree: Tree | None = None,
+                  paths: list | None = None) -> list[str]:
     """Gone and capitulated derail arms for one arc, then the per-variant
     target arms. A hold gate (gate.hold_ideology) prepends the regime-hold
     block: while the aggressor is not yet on the required ideology the arc
@@ -1695,6 +1784,11 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
     gate.hold_max_months the arc parks with gate.hold_reason. The block lives
     here, not in the tick, so the park fires inside the derail pass and a
     repick still triggers.
+
+    A held arc does not wait that long when the government cannot come any more
+    (`path_closed`): before the arc has had the government, when `hold_focus`
+    is closed or `hold_lost` is true; once it has had it and lost it, when the
+    path of the live variant is closed anywhere.
 
     A support hold (gate.hold_support) differs: it holds only in smolder and
     ends for good once the support is above gate.hold_support_min or the gate
@@ -1746,12 +1840,32 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
         f"  if country_exists({agg}) and not {agg}->has_government({hold}):",
         "    global.&sandbox_scenario_hold_months += 1",
         "    global.&sandbox_scenario_arc_months = 0",
-        f"    if global.sandbox_scenario_hold_months >= {cap}:",
+    ]
+    brings, variants = hold_closed_sets({"gate": gate, "targets": targets, "paths": paths or []},
+                                        tree or {}) if key else ([], {})
+    lost = gate.get("hold_lost")
+    ends: list[tuple[str, str]] = []
+    if brings or lost:
+        ends.append(("global.sandbox_scenario_had_government == 0", government_closed_name(key)))
+    for variant, _closed in variants.items():
+        ends.append((f"global.sandbox_scenario_had_government == 1 and global.sandbox_target_variant == {dkeys.index(variant)}",
+                     variant_closed_name(key, variant)))
+    for i, (condition, trigger) in enumerate(ends):
+        out += [
+            f"    {'if' if i == 0 else 'elif'} {condition} and {agg}->{trigger}():",
+            "      global.&sandbox_scenario_phase = 3",
+            "      $sandbox_log_sc(sc_derail, path_closed)",
+            "      $sandbox_log_sc(sc_end, path_closed)",
+        ]
+    out += [
+        f"    if global.sandbox_scenario_phase < 3 and global.sandbox_scenario_hold_months >= {cap}:",
         "      global.&sandbox_scenario_phase = 3",
         f"      $sandbox_log_sc(sc_derail, {reason})",
         f"      $sandbox_log_sc(sc_end, {reason})",
         "  else:",
         "    global.&sandbox_scenario_hold_months = 0",
+        f"    if country_exists({agg}):",
+        "      global.&sandbox_scenario_had_government = 1",
         "  if global.sandbox_scenario_phase < 3:",
     ]
     out += ["  " + line for line in chain]
@@ -2001,7 +2115,8 @@ def render_gen_hsl(specs: list[tuple[str, dict]], trees: dict[str, Tree] | None 
         out.extend(render_telemetry(number, agg, data["targets"]))
         out.append("")
         out.append(f"{names['derail']}():")
-        out.extend(render_derail(number, agg, data["targets"], data.get("gate"), data.get("key")))
+        out.extend(render_derail(number, agg, data["targets"], data.get("gate"), data.get("key"),
+                                 (trees or {}).get(agg), data.get("paths")))
         out.append("")
         key = data.get("key", None)
         if isinstance(key, str):
@@ -2237,12 +2352,14 @@ def load_trees(mod_dir: Path, specs: list[tuple[str, dict]],
 
 
 def skip_trigger_errors(mod_dir: Path, specs: list[tuple[str, dict]]) -> list[str]:
-    """A spec's `skip_if` and `skip_reasons` must name scripted triggers of the
-    mod: the compiler would not notice a missing one."""
+    """A spec's `skip_if`, `skip_reasons` and `gate.hold_lost` must name
+    scripted triggers of the mod: the compiler would not notice a missing one."""
     wanted = [(name, "skip_if", data["skip_if"]) for name, data in specs if isinstance(data.get("skip_if"), str)]
     wanted += [(name, "skip_reasons", trigger) for name, data in specs
                if isinstance(data.get("skip_reasons"), dict)
                for trigger in data["skip_reasons"].values() if isinstance(trigger, str)]
+    wanted += [(name, "gate.hold_lost", data["gate"]["hold_lost"]) for name, data in specs
+               if isinstance(data.get("gate"), dict) and isinstance(data["gate"].get("hold_lost"), str)]
     if not wanted:
         return []
     text = "\n".join(p.read_text(encoding="utf-8", errors="replace")
