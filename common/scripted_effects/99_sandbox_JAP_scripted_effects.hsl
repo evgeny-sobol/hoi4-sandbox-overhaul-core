@@ -40,3 +40,25 @@ update_JAP_national_focuses():
         $sandbox_fold_dynamic_force_assessment(JAP_democratic_war_with_china_antagonism)
       else:
         &JAP_democratic_war_with_china_antagonism = 1
+
+# militarist_japan (docs/gdd/Scenarios.md "Arc 3 militarist line"): the pick
+# gives an AI JAP the fascist line, so SEA_japan.1 puts the February mutiny down
+# instead of completing a focus that closes the arc's path. Nothing is taken back
+# when the arc ends.
+
+# JAP scope. The game's startup roll sets one of five line flags, so the pick
+# replaces the rolled one.
+sandbox_jap_set_militarist_line():
+  clr_country_flag(JAP_AI_RANDOM_NEUTRALITY)
+  clr_country_flag(JAP_AI_RANDOM_DEMOCRATIC)
+  clr_country_flag(JAP_AI_RANDOM_COMMUNIST)
+  clr_country_flag(JAP_AI_RANDOM_COMMUNIST_2)
+  set_country_flag(JAP_AI_RANDOM_FASCIST)
+
+# From sandbox_seed_actors(): the first pick, a repick and a pinned arc. The
+# first pick runs an hour after every on_startup, so after the game's roll.
+sandbox_militarist_japan_seed_line():
+  if country_exists(JAP) and JAP->is_ai(yes):
+    JAP:
+      sandbox_jap_set_militarist_line()
+      $sandbox_log_sc(sc_japan_line, fascist)

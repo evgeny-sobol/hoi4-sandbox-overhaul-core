@@ -575,6 +575,15 @@ sandbox_usa_rule_against_communism:
     raw has_game_rule: { rule = USA_ai_behavior option = DEMOCRATIC_HISTORICAL }
     raw has_game_rule: { rule = USA_ai_behavior option = DEMOCRATIC_ALTERNATE }
 
+# militarist_japan: a Japan line the player fixed in the game rules, other than
+# the fascist one, keeps the arc out of the pool. A pinned arc is not tested.
+sandbox_japan_rule_against_militarism:
+  OR:
+    raw has_game_rule: { rule = JAP_ai_behavior option = COMMUNIST }
+    raw has_game_rule: { rule = JAP_ai_behavior option = COMMUNIST_2 }
+    raw has_game_rule: { rule = JAP_ai_behavior option = DEMOCRATIC }
+    raw has_game_rule: { rule = JAP_ai_behavior option = NEUTRALITY }
+
 # All three political advisor slots are taken.
 sandbox_usa_advisor_slots_full:
   amount_taken_ideas:
