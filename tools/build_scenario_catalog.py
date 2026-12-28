@@ -679,6 +679,26 @@ def load_tree(tree_path: Path) -> Tree:
     return tree
 
 
+TREE_HEAD_RE = re.compile(r"(?<![A-Za-z_])focus_tree\s*=\s*\{\s*id\s*=\s*([^\s{}]+)", re.I)
+
+
+def tree_id(tree_path: Path) -> str | None:
+    """Id of the compiled tree, as `has_focus_tree` names it."""
+    text = tree_path.read_text(encoding="utf-8-sig", errors="replace")
+    match = TREE_HEAD_RE.search(TREE_NOISE_RE.sub(lambda m: '""' if m.group(0).startswith('"') else "", text))
+    return match.group(1) if match else None
+
+
+def load_tree_ids(mod_dir: Path, specs: list[tuple[str, dict]], stems: dict[str, str]) -> dict[str, str]:
+    """Aggressor -> tree id, for the aggressors whose compiled tree names one."""
+    ids: dict[str, str] = {}
+    for agg in {d["aggressor"] for _, d in specs}:
+        path = tree_path_for(mod_dir, agg, stems.get(agg))
+        if path.is_file() and (ident := tree_id(path)):
+            ids[agg] = ident
+    return ids
+
+
 def _minimal(sets: set[frozenset[str]]) -> list[frozenset[str]]:
     out: list[frozenset[str]] = []
     for candidate in sorted(sets, key=lambda c: (len(c), sorted(c))):
@@ -1291,7 +1311,11 @@ def apply_splice_file(path: Path, expected: dict[str, list[tuple[int, frozenset 
 
 def include_path_for(mod_dir: Path, aggressor: str, stem: str | None = None) -> Path:
     stem = stem or GRAPH_ALIASES.get(aggressor, aggressor.lower())
-    return mod_dir / "common" / "national_focus" / f"{stem}.include"
+    path = mod_dir / "common" / "national_focus" / f"{stem}.include"
+    # A tree the fork's compile root lacks keeps its source under a name the
+    # HSL compiler skips; tools/compile_hand_copy.py builds its .txt.
+    hand = path.with_name(f"{stem}.include.vanilla")
+    return hand if hand.is_file() and not path.is_file() else path
 
 
 def spec_aggressors(specs: list[tuple[str, dict]]) -> set[str]:
@@ -1727,7 +1751,8 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
                 has_dlc_any: list[str] | None = None,
                 path_gate: bool = False,
                 skip_if: str | None = None,
-                skip_reasons: dict[str, str] | None = None) -> list[str]:
+                skip_reasons: dict[str, str] | None = None,
+                tree: str | None = None) -> list[str]:
     """Pin branch, eligibility entry and pick log for one arc. Three small
     functions because the hand dispatcher hosts them at three positions.
 
@@ -1736,6 +1761,11 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
     is logged as `sc_skip`. `skip_if` names a hand-written scripted trigger of
     the spec that skips the arc the same way. Both tests sit inside the outer
     `if` because they run in the aggressor's scope, which must exist.
+
+    `tree` is the id of the focus tree the paths run in. An aggressor that has
+    another tree loaded (another DLC or game rule chose it) can take no focus
+    of the path: the arc is skipped and logged as `sc_skip_tree`, before the
+    closed path test, which reads focuses of that tree.
 
     An arc still in after that is skipped, and logged as `sc_skip_targets`,
     when the target derail of any variant would fire at once. An arc already
@@ -1802,13 +1832,16 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
     skips = [path_gate_name(key)] if path_gate else []
     if skip_if:
         skips.append(skip_if)
+    branches: list[tuple[str, str]] = []
+    if tree:
+        branches.append((f"not {aggressor}->has_focus_tree({tree})", "sc_skip_tree"))
     if skips:
-        add = [
-            f"if {' or '.join(f'{aggressor}->{t}()' for t in skips)}:",
-            f"  $sandbox_log_sc(sc_skip, {key})",
-            "else:",
-            *(f"  {line}" for line in add),
-        ]
+        branches.append((" or ".join(f"{aggressor}->{t}()" for t in skips), "sc_skip"))
+    if branches:
+        chain: list[str] = []
+        for condition, label in branches:
+            chain += [f"{'elif' if chain else 'if'} {condition}:", f"  $sandbox_log_sc({label}, {key})"]
+        add = [*chain, "else:", *(f"  {line}" for line in add)]
     first = [f"if {_capitulated(aggressor)}:", f"  $sandbox_log_sc(sc_skip_capitulated, {key})",
              f"elif {aggressor}->sandbox_in_civil_war():", f"  $sandbox_log_sc(sc_skip_civil_war, {key})"]
     for label, trigger in (skip_reasons or {}).items():
@@ -1873,7 +1906,8 @@ def civil_war_max_months(data: dict) -> int:
     return 12
 
 
-def render_gen_hsl(specs: list[tuple[str, dict]], trees: dict[str, Tree] | None = None) -> str:
+def render_gen_hsl(specs: list[tuple[str, dict]], trees: dict[str, Tree] | None = None,
+                   tree_ids: dict[str, str] | None = None) -> str:
     """Generated mechanics sibling: per-arc functions derived from specs.
 
     Only specs with a number are emitted (a draft without a number cannot be
@@ -1940,7 +1974,8 @@ def render_gen_hsl(specs: list[tuple[str, dict]], trees: dict[str, Tree] | None 
             out.extend(render_pick(names, number, agg, key, data.get("targets"),
                                    data.get("has_dlc"), data.get("has_dlc_any"),
                                    bool(trees and arc_closing_sets(data, trees[agg])),
-                                   data.get("skip_if"), data.get("skip_reasons")))
+                                   data.get("skip_if"), data.get("skip_reasons"),
+                                   (tree_ids or {}).get(agg)))
             out.append("")
             if isinstance(data.get("joiners"), dict) and data["joiners"].get("invite_event"):
                 out.extend(render_joiners(data))
@@ -2215,7 +2250,7 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
         return count, errors
     catalog = render_catalog(specs, graphs)
     (mod_dir / CATALOG_REL).write_text(catalog, encoding="utf-8")
-    gen_text = render_gen_hsl(specs, trees)
+    gen_text = render_gen_hsl(specs, trees, load_tree_ids(mod_dir, specs, stems))
     (mod_dir / GEN_HSL_REL).write_text(gen_text, encoding="utf-8")
     triggers_path = mod_dir / PATH_TRIGGERS_REL
     triggers_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2308,7 +2343,7 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
         errors.append(f"missing generated path triggers ({PATH_TRIGGERS_REL.as_posix()}); run build")
     elif have_triggers.read_text(encoding="utf-8") != want_triggers:
         errors.append(f"stale generated path triggers ({PATH_TRIGGERS_REL.as_posix()}); run build")
-    want_gen = render_gen_hsl(specs, trees)
+    want_gen = render_gen_hsl(specs, trees, load_tree_ids(mod_dir, specs, stems))
     have_gen = mod_dir / GEN_HSL_REL
     if not have_gen.is_file():
         errors.append(f"missing generated mechanics ({GEN_HSL_REL.as_posix()}); run build")

@@ -2406,6 +2406,45 @@ def test_war_goal_hold_block_per_aggressor() -> None:
     assert "no war-goal hold block for aggressor GER" in r.stdout + r.stderr
 
 
+def test_arc_is_not_drawn_under_another_tree() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    tree = mod / "common" / "national_focus" / "germany.txt"
+    tree.write_text(tree.read_text(encoding="utf-8").replace(
+        "focus_tree = {", "focus_tree = {\n\tid = german_focus", 1), encoding="utf-8")
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    gen = mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl"
+    text = gen.read_text(encoding="utf-8")
+    test = text.index("if not GER->has_focus_tree(german_focus):")
+    skip = text.index("$sandbox_log_sc(sc_skip_tree, axis)", test)
+    assert skip < text.index(".add(", test), text[test:test + 400]
+    assert run(mod, "--check").returncode == 0
+
+
+def test_tree_test_comes_before_the_skip_trigger() -> None:
+    import tomllib
+    b = _builder()
+    data = tomllib.loads(textwrap.dedent(GOOD_SPEC).lstrip("\\\n"))
+    data["skip_if"] = "sandbox_probe_skip"
+    lines = b.render_gen_hsl([("axis_expansion", data)], None, {"GER": "german_focus"}).split("\n")
+    at = next(i for i, line in enumerate(lines) if "has_focus_tree(german_focus)" in line)
+    pad = lines[at][:len(lines[at]) - len(lines[at].lstrip())]
+    assert lines[at + 2] == f"{pad}elif GER->sandbox_probe_skip():", lines[at:at + 8]
+    assert "has_focus_tree" not in b.render_gen_hsl([("axis_expansion", data)])
+
+
+def test_hand_kept_source_takes_the_splices() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    inc = mod / "common" / "national_focus" / "germany.include"
+    hand = inc.with_name("germany.include.vanilla")
+    inc.rename(hand)
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert hand.read_text(encoding="utf-8").count("$ai_scenario_focus_boost()") == 3
+    assert not inc.exists()
+    assert run(mod, "--check").returncode == 0
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

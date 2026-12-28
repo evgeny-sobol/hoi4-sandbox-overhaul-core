@@ -44,9 +44,12 @@ on_actions:
         HAI:
           sandbox_civil_war_roll_cooldown()
         # Scenario pick last: the init loop sets months_elapsed / tyranny_home
-        # read by the sc_pick log line (docs/gdd/Scenarios.md "Selection").
+        # read by the sc_pick log line (docs/gdd/Scenarios.md "Selection"). An
+        # hour late: by then every on_startup has loaded its focus trees.
         HAI:
-          sandbox_pick_scenario()
+          country_event:
+            id(sandbox_scenario_start.1)
+            hours(1)
         HAI:
           fa_log_balance = 0
           sandbox_update_force_assessment()
