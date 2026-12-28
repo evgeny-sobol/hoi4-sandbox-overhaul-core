@@ -734,6 +734,43 @@ sandbox_release_pact():
                   break
 
 
+# Called through $forget_windows (common/macros.hml). Every window entry that
+# sandbox_mark_side holds towards sandbox_mark_other goes: a treaty dropped twice
+# in 6 months left two. The other entries are copied out and written back, as
+# expire_dropped_obligations() does; no loop here needs a break.
+sandbox_forget_windows():
+  hidden_effect:
+    if is_sandbox_mode_on():
+      var:sandbox_mark_side:
+        keep[].clear()
+        keep_month[].clear()
+        for v, idx in &dropped_pacts[]:
+          if not v == sandbox_mark_other:
+            m = dropped_pacts_month[idx]
+            keep[].add(v)
+            keep_month[].add(m)
+        &dropped_pacts[].clear()
+        &dropped_pacts_month[].clear()
+        for v, _ in keep[]:
+          &dropped_pacts[].add(v)
+        for v, _ in keep_month[]:
+          &dropped_pacts_month[].add(v)
+
+        keep[].clear()
+        keep_month[].clear()
+        for v, idx in &dropped_guarantees[]:
+          if not v == sandbox_mark_other:
+            m = dropped_guarantees_month[idx]
+            keep[].add(v)
+            keep_month[].add(m)
+        &dropped_guarantees[].clear()
+        &dropped_guarantees_month[].clear()
+        for v, _ in keep[]:
+          &dropped_guarantees[].add(v)
+        for v, _ in keep_month[]:
+          &dropped_guarantees_month[].add(v)
+
+
 # on_civil_war_end, ROOT = winner (docs/gdd/Honor System.md, "Obligations ended
 # by a rebel victory"). When rebels win, the old government's treaties are gone
 # and a stored reference to it reads as the winner, so the next weekly diff would

@@ -870,6 +870,14 @@ macro lapse_guarantee(_guarantor_, _guaranteed_, _cause_):
   sandbox_lapse_guarantee()
   $sandbox_log_release(honor_guarantee_lapsed, _cause_)
 
+# $release_pact and $lapse_guarantee leave the 6-month windows of an obligation
+# that no snapshot holds. A script that goes on to declare war without the
+# decision of _released_ forgets those too.
+macro forget_windows(_released_, _partner_):
+  sandbox_mark_side = _released_
+  sandbox_mark_other = _partner_
+  sandbox_forget_windows()
+
 # One side of a pact is released; the other stays bound unless released too.
 macro release_pact(_released_, _partner_, _cause_):
   sandbox_mark_side = _released_
