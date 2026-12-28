@@ -512,10 +512,14 @@ gen_axis_expansion_derail():
     global.&sandbox_scenario_phase = 3
     $sandbox_log_sc(sc_derail, ger_gone)
     $sandbox_log_sc(sc_end, ger_gone)
-  elif GER->has_capitulated():
+  elif GER->has_capitulated() or global.sandbox_scenario_capitulated == 1:
     global.&sandbox_scenario_phase = 3
     $sandbox_log_sc(sc_derail, ger_capitulated)
     $sandbox_log_sc(sc_end, ger_capitulated)
+  elif GER->is_subject():
+    global.&sandbox_scenario_phase = 3
+    $sandbox_log_sc(sc_derail, ger_subject)
+    $sandbox_log_sc(sc_end, ger_subject)
   else:
     if global.sandbox_target_variant == 0:
       $sandbox_check_targets_derail2(GER, CZE, POL)
@@ -531,6 +535,8 @@ gen_axis_expansion_eligible():
   if country_exists(GER) and GER->is_ai(yes) and not GER->has_war_with(CZE) and not GER->has_war_with(POL) and not GER->has_war_with(FRA) and not GER->has_war_with(ENG):
     if GER->has_capitulated():
       $sandbox_log_sc(sc_skip_capitulated, axis)
+    elif GER->is_subject():
+      $sandbox_log_sc(sc_skip_subject, axis)
     elif GER->sandbox_in_civil_war():
       $sandbox_log_sc(sc_skip_civil_war, axis)
     else:
@@ -2230,6 +2236,10 @@ def draw(world: dict[str, str], spec: str = GOOD_SPEC) -> tuple[bool, list[str]]
         elif stmt == "if GER->has_capitulated():":
             taken[pad] = world.get("GER", "").startswith("capitulated")
             skip_below = None if taken[pad] else pad
+        elif stmt == "elif GER->is_subject():":
+            run_arm = not taken[pad] and world.get("GER") == "subject"
+            taken[pad] = taken[pad] or run_arm
+            skip_below = None if run_arm else pad
         elif stmt == "elif GER->sandbox_in_civil_war():":
             run_arm = not taken[pad] and world.get("GER", "").endswith("civil_war")
             taken[pad] = taken[pad] or run_arm
@@ -2288,6 +2298,7 @@ def test_closed_path_logs_no_dead_target_skip() -> None:
 # engine and macro sources against a fake world. set_rival(), clear_rival() and
 # $add_rivalry are modelled; everything that picks a slot is interpreted.
 ENGINE = TOOL.parents[1] / "common" / "scripted_effects" / "99_sandbox_engine.hsl"
+TRIGGERS = TOOL.parents[1] / "common" / "scripted_triggers" / "99_sandbox_engine_triggers.hsl"
 
 
 @functools.lru_cache(maxsize=None)
@@ -2483,7 +2494,8 @@ def test_capitulated_aggressor_logs_no_closed_path_skip() -> None:
     gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
     body = gen.split("gen_axis_expansion_eligible():\n")[1].split("\n\n")[0].splitlines()
     assert [l for l in body if l.startswith("    ") and not l.startswith("      ")] == [
-        "    if GER->has_capitulated():", "    elif GER->sandbox_in_civil_war():", "    else:"], body
+        "    if GER->has_capitulated():", "    elif GER->is_subject():", "    elif GER->sandbox_in_civil_war():",
+        "    else:"], body
 
 
 def test_aggressor_in_a_civil_war_keeps_the_arc_out() -> None:
@@ -2521,9 +2533,111 @@ def test_derail_and_gate_share_the_capitulated_test() -> None:
     gen = (mod / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
     derail = re.search(r"^  elif (.*):\n.*\n    \$sandbox_log_sc\(sc_derail, ger_capitulated\)$", gen, re.M)
     gate = re.search(r"^    if (.*):\n      \$sandbox_log_sc\(sc_skip_capitulated, axis\)$", gen, re.M)
-    assert derail and gate and derail[1] == gate[1], gen
+    # the derail also reads the memory of a defeat whose peace came early
+    assert derail and gate and derail[1] == gate[1] + " or global.sandbox_scenario_capitulated == 1", gen
     # One spelling in the builder, so neither side can change alone.
     assert TOOL.read_text(encoding="utf-8").count("has_capitulated()") == 1
+
+
+def evaluate(condition: str, facts: set[str]) -> bool:
+    """An `if` line of generated or core HSL: `or` of `and` of terms, each true
+    when it is listed in `facts`."""
+    def term(text: str) -> bool:
+        return not term(text[4:]) if text.startswith("not ") else text in facts
+    return any(all(term(t) for t in part.split(" and ")) for part in condition.split(" or "))
+
+
+def run_block(nodes: list, facts: set[str], state: dict[str, int], logged: list[str]) -> None:
+    """Interpret a derail block: the if chains, the global counters and the log."""
+    taken = False
+    for stmt, children in nodes:
+        now = facts | {f"global.{name} == {value}" for name, value in state.items()}
+        now |= {f"global.{name} < 3" for name, value in state.items() if value < 3}
+        now |= {f"global.{name} >= 30" for name, value in state.items() if value >= 30}
+        if m := re.match(r"(if|elif) (.*):$", stmt):
+            taken = taken and m[1] == "elif"
+            if not taken and evaluate(m[2], now):
+                taken = True
+                run_block(children, facts, state, logged)
+        elif stmt == "else:":
+            if not taken:
+                run_block(children, facts, state, logged)
+        elif m := re.match(r"global\.&(\w+) (\+?=) (\d+)$", stmt):
+            state[m[1]] = int(m[3]) + (state[m[1]] if m[2] == "+=" else 0)
+        elif m := re.match(r"\$sandbox_log_sc\(sc_derail, (\w+)\)$", stmt):
+            logged.append(m[1])
+
+
+GOVERNMENT = "GER->has_government(neutrality)"
+SPENT = "GER->has_completed_focus(GER_government)"
+
+
+def tick(gen: str, facts: set[str], **start: int) -> tuple[list[str], dict[str, int]]:
+    """One monthly derail pass of the held arc for an existing GER."""
+    state = dict.fromkeys(("sandbox_scenario_phase", "sandbox_scenario_hold_months", "sandbox_scenario_arc_months",
+                           "sandbox_scenario_had_government", "sandbox_scenario_capitulated",
+                           "sandbox_target_variant"), 0)
+    state.update({f"sandbox_scenario_{name}": value for name, value in start.items()})
+    logged: list[str] = []
+    run_block(hsl_block(gen, "gen_axis_expansion_derail():"), facts | {"country_exists(GER)"}, state, logged)
+    return logged, state
+
+
+def test_defeated_or_subject_aggressor_ends_the_arc_first() -> None:
+    gen, _triggers, _mod = _build_held()
+    assert tick(gen, {GOVERNMENT})[0] == []
+    assert tick(gen, {GOVERNMENT}, capitulated=1)[0] == ["ger_capitulated"]
+    assert tick(gen, {GOVERNMENT, "GER->has_capitulated()"})[0] == ["ger_capitulated"]
+    assert tick(gen, {GOVERNMENT, "GER->is_subject()"})[0] == ["ger_subject"]
+    # a puppet that lost the government logs why it ended, not path_closed
+    assert tick(gen, {SPENT, "GER->is_subject()"}, had_government=1)[0] == ["ger_subject"]
+    # the same without a hold
+    plain = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(plain).returncode == 0
+    text = (plain / "common" / "scripted_effects" / "99_sandbox_scenarios_gen.hsl").read_text(encoding="utf-8")
+    assert tick(text, {"GER->is_subject()"})[0] == ["ger_subject"]
+    assert tick(text, set(), capitulated=1)[0] == ["ger_capitulated"]
+
+
+def test_spent_hold_focus_ends_an_arc_that_lost_the_government() -> None:
+    gen, _triggers, _mod = _build_held()
+    assert tick(gen, {SPENT}, had_government=1)[0] == ["path_closed"]
+    assert tick(gen, {SPENT})[0] == []  # not had yet: waits as before
+    assert tick(gen, set(), had_government=1)[0] == []
+    assert tick(gen, {SPENT, GOVERNMENT}, had_government=1)[0] == []
+
+
+def test_civil_war_makes_the_spent_focus_wait_and_end_it_after() -> None:
+    gen, _triggers, _mod = _build_held()
+    logged, state = tick(gen, {SPENT, "GER->sandbox_in_civil_war()"}, had_government=1)
+    assert logged == [] and state["sandbox_scenario_had_government"] == 1, state
+    logged, state = tick(gen, {SPENT}, had_government=state["sandbox_scenario_had_government"],
+                         hold_months=state["sandbox_scenario_hold_months"])
+    assert logged == ["path_closed"] and state["sandbox_scenario_phase"] == 3, state
+
+
+def live_triggers(country: set[str]) -> set[str]:
+    """The `is_live_scenario_*` calls of core that hold for a country, read from
+    the trigger bodies: each line of a body has to be among its facts."""
+    return {f"{name}()" for name in ("is_live_scenario_aggressor", "is_live_scenario_driving_aggressor")
+            if all(stmt in country for stmt, _ in hsl_block(source(TRIGGERS), f"{name}:"))}
+
+
+def test_capitulation_hook_counts_only_the_driving_aggressor() -> None:
+    body = hsl_block(source(ENGINE), "sandbox_scenario_note_capitulation():")
+    live = {"is_sandbox_mode_on()", "global.sandbox_scenario > 0", "global.sandbox_scenario_phase < 3"}
+    # scenario_enemies[] is filled on both sides
+    enemy = live | {"any_other_country:"}
+    aggressor = enemy | {"global.sandbox_aggressor != 0", "tag(var:global.sandbox_aggressor)"}
+    target = enemy | {"global.sandbox_aggressor != 0"}
+    for name, country, war, recorded in (("aggressor", aggressor, set(), 1),
+                                         ("target", target, set(), 0),
+                                         ("bystander", set(), set(), 0),
+                                         ("own civil war", aggressor, {"sandbox_in_engine_civil_war()"}, 0),
+                                         ("other side", aggressor, {"FROM->sandbox_cw_other_side()"}, 0)):
+        state = {"sandbox_scenario_capitulated": 0}
+        run_block(body, live_triggers(country) | war, state, [])
+        assert state["sandbox_scenario_capitulated"] == recorded, name
 
 
 def test_war_goal_hold_block_per_aggressor() -> None:

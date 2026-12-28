@@ -399,6 +399,7 @@ on_actions:
   on_capitulation:
     effect:
       if is_sandbox_mode_on():
+        sandbox_scenario_note_capitulation()
         apply_rivalry_on_capitulation()
         sandbox_marked_civil_war_check()
         # The war is over for us: the Feud spirit has to go the same hour.

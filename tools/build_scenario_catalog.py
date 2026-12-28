@@ -435,7 +435,7 @@ def validate_spec(name: str, data: dict, graphs_dir: Path, known_tags: set[str] 
                 for label, trigger in skip_reasons.items()):
             errors.append(f"{name}: skip_reasons must map a log label to a scripted trigger name")
         else:
-            taken = sorted(set(skip_reasons) & {"targets", "capitulated", "civil_war"})
+            taken = sorted(set(skip_reasons) & {"targets", "capitulated", "civil_war", "subject"})
             if taken:
                 errors.append(f"{name}: skip_reasons labels already in use: {taken}")
         if not isinstance(data.get("key"), str):
@@ -1777,8 +1777,10 @@ def _capitulated(aggressor: str) -> str:
 def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], gate: dict | None = None,
                   key: str | None = None, tree: Tree | None = None,
                   paths: list | None = None) -> list[str]:
-    """Gone and capitulated derail arms for one arc, then the per-variant
-    target arms. A hold gate (gate.hold_ideology) prepends the regime-hold
+    """Gone, capitulated and subject derail arms for one arc, then the
+    per-variant target arms. The capitulated arm also reads
+    global.sandbox_scenario_capitulated, which the mod's on_capitulation hook
+    sets for a defeat whose peace can come before the tick. A hold gate (gate.hold_ideology) prepends the regime-hold
     block: while the aggressor is not yet on the required ideology the arc
     clock stays at zero and a held-month counter runs; past
     gate.hold_max_months the arc parks with gate.hold_reason. The block lives
@@ -1788,7 +1790,10 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
     A held arc does not wait that long when the government cannot come any more
     (`path_closed`): before the arc has had the government, when `hold_focus`
     is closed or `hold_lost` is true; once it has had it and lost it, when the
-    path of the live variant is closed anywhere.
+    path of the live variant is closed anywhere. An arc that has lost its
+    government also ends when `hold_focus` is completed, since that focus cannot
+    bring it a second time; while the aggressor is in a civil war this last test
+    waits, and it runs again at every tick.
 
     A support hold (gate.hold_support) differs: it holds only in smolder and
     ends for good once the support is above gate.hold_support_min or the gate
@@ -1798,17 +1803,22 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
     agg = aggressor
     gone = f"{agg.lower()}_gone"
     capitulated = f"{agg.lower()}_capitulated"
+    defeated = f"{_capitulated(agg)} or global.sandbox_scenario_capitulated == 1"
     chain = [
         f"  if not country_exists({agg}):",
         "    global.&sandbox_scenario_phase = 3",
         f"    $sandbox_log_sc(sc_derail, {gone})",
         f"    $sandbox_log_sc(sc_end, {gone})",
-        f"  elif {_capitulated(agg)}:",
+        f"  elif {defeated}:",
         "    global.&sandbox_scenario_phase = 3",
         f"    $sandbox_log_sc(sc_derail, {capitulated})",
         f"    $sandbox_log_sc(sc_end, {capitulated})",
-        "  else:",
+        f"  elif {agg}->is_subject():",
+        "    global.&sandbox_scenario_phase = 3",
+        f"    $sandbox_log_sc(sc_derail, {agg.lower()}_subject)",
+        f"    $sandbox_log_sc(sc_end, {agg.lower()}_subject)",
     ]
+    lost_arms, chain = chain, []
     dkeys = sorted(targets)
     for i, variant in enumerate(dkeys):
         chain.append(f"    if global.sandbox_target_variant == {i}:" if i == 0
@@ -1816,7 +1826,8 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
                      else "    else:")
         chain.append(f"      $sandbox_check_targets_derail{len(targets[variant])}({agg}, {', '.join(targets[variant])})")
     if not has_hold(gate):
-        return chain
+        return lost_arms + ["  else:"] + chain
+    after_hold = ["  if global.sandbox_scenario_phase < 3:"] + chain
     cap, reason = gate["hold_max_months"], gate["hold_reason"]
     hold = gate.get("hold_ideology")
     if not hold:
@@ -1833,26 +1844,28 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
             "        global.&sandbox_scenario_phase = 3",
             f"        $sandbox_log_sc(sc_derail, {reason})",
             f"        $sandbox_log_sc(sc_end, {reason})",
-            "  if global.sandbox_scenario_phase < 3:",
         ]
-        return out + ["  " + line for line in chain]
+        return lost_arms + out + after_hold
     out = [
-        f"  if country_exists({agg}) and not {agg}->has_government({hold}):",
+        f"  if global.sandbox_scenario_phase < 3 and country_exists({agg}) and not {agg}->has_government({hold}):",
         "    global.&sandbox_scenario_hold_months += 1",
         "    global.&sandbox_scenario_arc_months = 0",
     ]
     brings, variants = hold_closed_sets({"gate": gate, "targets": targets, "paths": paths or []},
                                         tree or {}) if key else ([], {})
     lost = gate.get("hold_lost")
-    ends: list[tuple[str, str]] = []
+    ends: list[str] = []
     if brings or lost:
-        ends.append(("global.sandbox_scenario_had_government == 0", government_closed_name(key)))
-    for variant, _closed in variants.items():
-        ends.append((f"global.sandbox_scenario_had_government == 1 and global.sandbox_target_variant == {dkeys.index(variant)}",
-                     variant_closed_name(key, variant)))
-    for i, (condition, trigger) in enumerate(ends):
+        ends.append(f"global.sandbox_scenario_had_government == 0 and {agg}->{government_closed_name(key)}()")
+    for variant in variants:
+        ends.append(f"global.sandbox_scenario_had_government == 1 and global.sandbox_target_variant == {dkeys.index(variant)}"
+                    f" and {agg}->{variant_closed_name(key, variant)}()")
+    if key and "hold_focus" in gate:
+        ends.append(f"global.sandbox_scenario_had_government == 1 and {agg}->has_completed_focus({gate['hold_focus']})"
+                    f" and not {agg}->sandbox_in_civil_war()")
+    for i, condition in enumerate(ends):
         out += [
-            f"    {'if' if i == 0 else 'elif'} {condition} and {agg}->{trigger}():",
+            f"    {'if' if i == 0 else 'elif'} {condition}:",
             "      global.&sandbox_scenario_phase = 3",
             "      $sandbox_log_sc(sc_derail, path_closed)",
             "      $sandbox_log_sc(sc_end, path_closed)",
@@ -1862,14 +1875,12 @@ def render_derail(number: int, aggressor: str, targets: dict[str, list[str]], ga
         "      global.&sandbox_scenario_phase = 3",
         f"      $sandbox_log_sc(sc_derail, {reason})",
         f"      $sandbox_log_sc(sc_end, {reason})",
-        "  else:",
+        "  elif global.sandbox_scenario_phase < 3:",
         "    global.&sandbox_scenario_hold_months = 0",
         f"    if country_exists({agg}):",
         "      global.&sandbox_scenario_had_government = 1",
-        "  if global.sandbox_scenario_phase < 3:",
     ]
-    out += ["  " + line for line in chain]
-    return out
+    return lost_arms + out + after_hold
 
 
 def _unless_targets_dead(aggressor: str, key: str, targets: dict[str, list[str]], add: str) -> list[str]:
@@ -1922,6 +1933,9 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
     A capitulated aggressor is skipped before both, and logged as
     `sc_skip_capitulated`: the derail would fire on the next tick.
 
+    A subject is skipped next, and logged as `sc_skip_subject`: it does not
+    choose its own wars, and the derail ends a live arc for the same reason.
+
     An aggressor in a civil war is skipped next, and logged as
     `sc_skip_civil_war`. sandbox_in_civil_war() also knows the war the mod
     marks (docs/adr/0019) and a protracted one (docs/adr/0016). The test runs
@@ -1929,7 +1943,8 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
 
     `skip_reasons` maps a label to a hand-written scripted trigger that needs
     its own log line, `sc_skip_<label>`. They are tested in the spec's order,
-    after the capitulation and the civil war and before everything else.
+    after the capitulation, the subject test and the civil war and before
+    everything else.
 
     Eligibility has three parts:
 
@@ -1991,6 +2006,7 @@ def render_pick(names: dict[str, str], number: int, aggressor: str, key: str,
             chain += [f"{'elif' if chain else 'if'} {condition}:", f"  $sandbox_log_sc({label}, {key})"]
         add = [*chain, "else:", *(f"  {line}" for line in add)]
     first = [f"if {_capitulated(aggressor)}:", f"  $sandbox_log_sc(sc_skip_capitulated, {key})",
+             f"elif {aggressor}->is_subject():", f"  $sandbox_log_sc(sc_skip_subject, {key})",
              f"elif {aggressor}->sandbox_in_civil_war():", f"  $sandbox_log_sc(sc_skip_civil_war, {key})"]
     for label, trigger in (skip_reasons or {}).items():
         first += [f"elif {aggressor}->{trigger}():", f"  $sandbox_log_sc(sc_skip_{label}, {key})"]

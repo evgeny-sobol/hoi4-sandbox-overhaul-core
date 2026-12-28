@@ -294,4 +294,12 @@ sandbox_update_aggressor_force_assessment():
           if fa_log_balance == 1 and is_sandbox_mode_on() and has_global_flag(sandbox_log_scenarios):
             log("#sandbox [GetDateText] [THIS.GetTag] sc_war_hold target=[?fa_goal_country.GetTag] off=[?pair_off|.1] def=[?pair_def|.1] ratio=[?pair_ratio|.2] thr=[?fa_thr|.2] hold=[?fa_goal_hold|.0] sc=[?global.sandbox_scenario|.0] phase=[?global.sandbox_scenario_phase|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed]")
 
-
+# ROOT = the capitulated country, FROM = the winner (on_capitulation). Remembers
+# that the live aggressor, not a declared target, was beaten, for the monthly derail: with a peace before
+# the tick, has_capitulated() no longer tells (ticket 108). A defeat in the
+# country's own civil war does not count, and the hook cannot tell which war was
+# lost while one is fought, so nothing is recorded then. Cleared at every draw and
+# every end of an arc.
+sandbox_scenario_note_capitulation():
+  if is_live_scenario_driving_aggressor() and not sandbox_in_engine_civil_war() and not FROM->sandbox_cw_other_side():
+    global.&sandbox_scenario_capitulated = 1
