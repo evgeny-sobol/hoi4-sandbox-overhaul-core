@@ -458,18 +458,66 @@ sandbox_log_tyranny_band_if_changed():
       $sandbox_log_tyranny(tyranny_band_despotic)
 
 
-# Telemetry only: the aggressor of a live arc has a pact with a declared target
-# that last week's snapshot does not hold.
-sandbox_log_arc_pacts():
-  if is_live_scenario_driving_aggressor():
-    for v, _ in &na_pacts[]:
-      if v in global.sandbox_targets[] and v not in &prev_na_pacts[]:
+# The pacts the aggressor holds with a declared target when the arc is picked.
+# From sandbox_pick_scenario() and the repick, after sandbox_seed_actors().
+sandbox_record_arc_pacts():
+  set_global_flag(sandbox_arc_pacts_recorded)
+  global.&sandbox_arc_old_pacts[].clear()
+  if global.sandbox_aggressor != 0:
+    var:global.sandbox_aggressor:
+      for v, _ in global.sandbox_targets[]:
+        sandbox_arc_pact_other = v
+        var:sandbox_arc_pact_other:
+          if has_non_aggression_pact_with(PREV):
+            global.&sandbox_arc_old_pacts[].add(THIS)
+
+
+# The AI aggressor of a live arc keeps no pact with an AI declared target. The
+# AI does not obey a diplo_action strategy for pacts (ticket 113), so the weekly
+# pass ends one signed during the arc and releases both sides. Not touched: a
+# pact older than the arc (it ends at the defy), the pact of a target that
+# submitted, and a pact with a human on either side. A pact the game refuses to
+# end stays and is tried again next week.
+sandbox_end_arc_pacts():
+  if is_live_scenario_driving_aggressor() and has_global_flag(sandbox_arc_pacts_recorded):
+    # An old pact that is gone is not old when it is signed again.
+    sandbox_arc_pacts_gone[].clear()
+    for v, _ in global.sandbox_arc_old_pacts[]:
+      if v not in &na_pacts[]:
+        sandbox_arc_pacts_gone[].add(v)
+    for v, _ in sandbox_arc_pacts_gone[]:
+      global.&sandbox_arc_old_pacts[].erase(v)
+    sandbox_arc_pacts_new[].clear()
+    if is_ai(yes):
+      for v, _ in &na_pacts[]:
+        if v in global.sandbox_targets[] and v not in global.sandbox_submitted_targets[] and v not in global.sandbox_arc_old_pacts[]:
+          sandbox_arc_pacts_new[].add(v)
+    for v, _ in sandbox_arc_pacts_new[]:
+      sandbox_arc_pact_other = v
+      sandbox_arc_pact_ai = 0
+      sandbox_arc_pact_left = 0
+      var:sandbox_arc_pact_other:
+        if is_ai(yes):
+          sandbox_arc_pact_ai = 1
+          $sandbox_break_pact(PREV)
+          if has_non_aggression_pact_with(PREV):
+            sandbox_arc_pact_left = 1
+      if sandbox_arc_pact_ai == 1:
         sandbox_log_old = honor
         sandbox_log_new = honor
         sandbox_log_delta = 0
-        sandbox_log_other = v
+        sandbox_log_other = sandbox_arc_pact_other
         sandbox_log_slot = -1
-        $sandbox_log_honor(honor_arc_pact_signed)
+        if sandbox_arc_pact_other not in &prev_na_pacts[]:
+          $sandbox_log_honor(honor_arc_pact_signed)
+        if sandbox_arc_pact_left == 1:
+          # The line above, when written, cleared the partner.
+          sandbox_log_other = sandbox_arc_pact_other
+          sandbox_log_slot = -1
+          $sandbox_log_honor(honor_arc_pact_end_failed)
+        else:
+          $release_pact(sandbox_arc_pact_other, THIS, arc_pact)
+          $release_pact(THIS, sandbox_arc_pact_other, arc_pact)
 
 
 # Persistent snapshots: last week in prev_* , this week rebuilt in guaranting / na_pacts.
@@ -879,7 +927,7 @@ update_honor_gain_monthly_factor():
       allies += 1
 
   apply_honor_for_dropped_obligations()
-  sandbox_log_arc_pacts()
+  sandbox_end_arc_pacts()
 
   &prev_guaranting[].clear()
   for v, _ in &guaranting[]:

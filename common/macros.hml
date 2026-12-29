@@ -933,15 +933,20 @@ macro release_pact(_released_, _partner_, _cause_):
   sandbox_release_pact()
   $sandbox_log_release(honor_pact_released, _cause_)
 
+# Ends the pact of THIS with _partner_. Says nothing about Honor: the caller
+# releases whoever is not to be charged.
+macro sandbox_break_pact(_partner_):
+  diplomatic_relation:
+    country(_partner_)
+    relation(non_aggression_pact)
+    active(no)
+
 # The defy option of an arc ultimatum, in the aggressor's scope, before the war
 # goal: a pact with the defying target ends and the target is released. The
 # aggressor stays bound, and nobody is charged here.
 macro sandbox_end_pact_on_defy(_target_):
   if has_non_aggression_pact_with(_target_):
-    diplomatic_relation:
-      country(_target_)
-      relation(non_aggression_pact)
-      active(no)
+    $sandbox_break_pact(_target_)
     $release_pact(_target_, THIS, arc_defy)
 
 # A pact between two members of a group that one member may be dissolving: that

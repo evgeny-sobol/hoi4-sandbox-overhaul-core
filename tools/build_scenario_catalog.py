@@ -1455,31 +1455,12 @@ RESTRAINT_HSL_REL = Path("common/ai_strategy/99_sandbox_scenario_restraint_gen.h
 LABEL_RE = re.compile(r"\$sandbox_log_sc\((sc_goal|sc_justify),\s*([A-Za-z_0-9]+)\)")
 
 
-def pact_refusal_lines(other: str) -> list[str]:
-    """The AI neither offers `other` a non-aggression pact nor accepts one."""
-    lines = []
-    for kind in ("diplo_action_desire", "diplo_action_acceptance"):
-        lines.extend([
-            "  ai_strategy:",
-            f"    type({kind})",
-            f"    id({other})",
-            "    target(non_aggression_pact)",
-            "    value(-5000)",
-        ])
-    lines.append("")
-    return lines
-
-
 def render_restraint_hsl(specs: list[tuple[str, dict]]) -> str:
-    """Emit the war-restraint and pact-refusal ai_strategy blocks.
+    """Emit the war-restraint ai_strategy blocks.
 
     One block per arc target tag, and one reversed block per aggressor tag that
     holds it back from any other country it holds a war goal on. The reversed
     `enable` runs in the held country and the strategy lands on `id`.
-
-    While an arc is live, each side of an aggressor-target pair also refuses
-    the other a new pact. Neither block is reversed: the strategy belongs to
-    the country that runs `enable`. A pact already in force is left alone.
     """
     tags: set[str] = set()
     for _, data in specs:
@@ -1514,32 +1495,6 @@ def render_restraint_hsl(specs: list[tuple[str, dict]]) -> str:
             f"    id({tag})",
             "    value(-200)",
             "",
-        ])
-    for tag in sorted(tags):
-        lines.extend([
-            f"sandbox_no_pact_{tag}:",
-            "  allowed:",
-            "    always()",
-            "  enable:",
-            "    is_live_scenario_driving_aggressor()",
-            f"    country_exists({tag})",
-            f"    {tag} in global.sandbox_targets[]",
-            f"    not has_non_aggression_pact_with({tag})",
-            "  abort_when_not_enabled()",
-            *pact_refusal_lines(tag),
-        ])
-    for agg in sorted(spec_aggressors(specs)):
-        lines.extend([
-            f"sandbox_no_pact_with_{agg}:",
-            "  allowed:",
-            "    always()",
-            "  enable:",
-            "    THIS in global.sandbox_targets[]",
-            f"    country_exists({agg})",
-            f"    {agg}->is_live_scenario_driving_aggressor()",
-            f"    not has_non_aggression_pact_with({agg})",
-            "  abort_when_not_enabled()",
-            *pact_refusal_lines(agg),
         ])
     for agg in sorted(spec_aggressors(specs)):
         lines.extend([
