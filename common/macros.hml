@@ -630,6 +630,11 @@ macro sandbox_log_sc(_event_, _id_):
   if is_sandbox_mode_on() and has_global_flag(sandbox_log_scenarios):
     log("#sandbox [GetDateText] [THIS.GetTag] _event_ _id_ sc=[?global.sandbox_scenario|.0] phase=[?global.sandbox_scenario_phase|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed] home=[?tyranny_home|.1]")
 
+# Ticket 114 diagnostic: the raw random numbers of the variant roll, in order.
+macro sandbox_log_sc_rolls():
+  if is_sandbox_mode_on() and has_global_flag(sandbox_log_scenarios):
+    log("#sandbox [GetDateText] [THIS.GetTag] sc_rolls [?roll_probe_1|.0] [?roll_probe_2|.0] [?roll_probe_3|.0] variant=[?variant_roll|.0] sc=[?global.sandbox_scenario|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed]")
+
 # s7 diagnostic (docs/gdd/Scenarios.md "Hooks and telemetry"): strength census.
 # Reads sc_div / sc_fab temps set in-actor-scope before the call. Read-only.
 macro sandbox_log_sc_power():

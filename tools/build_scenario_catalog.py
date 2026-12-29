@@ -1751,8 +1751,15 @@ def render_roll_variant(names: dict[str, str], number: int, data: dict) -> list[
     out = [
         f"{names['roll_variant']}():",
         f"  if global.sandbox_scenario == {number}:",
-        f"    variant_roll = randi(0, {last})",
     ]
+    if last:
+        # Ticket 114: a pinned arc rolled the first key in every logged start,
+        # and there this was the first random number of its event. The rolls
+        # before it are thrown away; the log keeps their raw values.
+        out.extend(f"    roll_probe_{i} = randi(0, 99)" for i in (1, 2, 3))
+    out.append(f"    variant_roll = randi(0, {last})")
+    if last:
+        out.append("    $sandbox_log_sc_rolls()")
     for i, variant in enumerate(keys):
         out.append(f"    if variant_roll == {i}:" if i == 0
                    else f"    elif variant_roll == {i}:" if i < last

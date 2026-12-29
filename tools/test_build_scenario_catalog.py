@@ -437,7 +437,11 @@ gen_axis_expansion_tick():
 
 gen_axis_expansion_roll_variant():
   if global.sandbox_scenario == 1:
+    roll_probe_1 = randi(0, 99)
+    roll_probe_2 = randi(0, 99)
+    roll_probe_3 = randi(0, 99)
     variant_roll = randi(0, 1)
+    $sandbox_log_sc_rolls()
     if variant_roll == 0:
       global.&sandbox_target_variant = 0
     else:
@@ -1764,6 +1768,17 @@ def test_letter_boost_is_replaced_and_build_is_stable() -> None:
     assert path.read_text(encoding="utf-8") == built
     assert run(mod).returncode == 0
     assert path.read_text(encoding="utf-8") == built
+
+
+def test_variant_roll_comes_after_thrown_away_rolls() -> None:
+    b = _builder()
+    names = {"roll_variant": "gen_probe_roll_variant"}
+    body = b.render_roll_variant(names, 9, {"targets": {"a": ["CZE"], "b": ["FRA"], "c": ["POL"]}})
+    rolls = [line.strip() for line in body if "randi(" in line]
+    assert rolls == [f"roll_probe_{i} = randi(0, 99)" for i in (1, 2, 3)] + ["variant_roll = randi(0, 2)"], body
+    # one variant: nothing to roll fairly
+    single = b.render_roll_variant(names, 9, {"targets": {"a": ["CZE"]}})
+    assert not any("roll_probe" in line or "sc_rolls" in line for line in single), single
 
 
 def test_three_variants_roll_and_tick() -> None:
