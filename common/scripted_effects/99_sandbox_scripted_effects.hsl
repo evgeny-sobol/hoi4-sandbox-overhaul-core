@@ -1,11 +1,12 @@
 initialize_country_for_sandbox_mode():
   set_country_flag(sandbox_initialized)
+  sandbox_store_ruling_party()
   &rivals[].resize(3)
   &rivalry[].resize(3)
   # Economic posture state (spec .scratch/economic-posture, "State and limits"):
   # the bounded ledger of our own embargoes, the re-embargo cooldown and the
-  # once-a-year licence stamp. Bounded exactly like rivals[]; the engine has no
-  # reverse query for our embargoes.
+  # once-a-year licence stamp. Bounded exactly like rivals[]; the engine keeps no
+  # list of our embargoes, and is_embargoed_by answers for one known target only.
   &embargoes[].resize(3)
   &embargo_since[].resize(3)
   &embargo_cooldown[].resize(3)
@@ -78,8 +79,8 @@ initialize_new_country_leader():
     remove_tyranny_leader_traits()
 
   set_tyranny_range_from_government()
-  &tyranny = randi(min_tyranny, max_tyranny)
-  &tyranny = clamp(tyranny, -100, 100)
+  $sandbox_randi(tyranny_roll, min_tyranny, max_tyranny, global.sandbox_seed_roll)
+  &tyranny = clamp(tyranny_roll, -100, 100)
   &prev_tyranny = 999
   # A human starts the campaign at 0 (Inglorious, no modifiers). The opening
   # roll is the AI's disposition only; a tag the player takes over later keeps
@@ -87,7 +88,8 @@ initialize_new_country_leader():
   if is_ai(no):
     &honor = 0
   else:
-    &honor = randi(-100, 100)
+    $sandbox_randi(honor_roll, -100, 100, global.sandbox_seed_roll)
+    &honor = honor_roll
   &prev_honor = 999
   # The parent is the static country of this country's original tag. Inside
   # PREV (this country), PREV is the candidate; THIS would be this country
@@ -164,7 +166,7 @@ select_major_rival():
     sum = 0
     for v, _ in scores[]:
       sum += v
-    dice = randi(0, sum)
+    $sandbox_randi(dice, 0, sum, global.sandbox_seed_roll)
 
     weights[].resize(candidates[].size())
     for v, idx in scores[]:
@@ -187,7 +189,7 @@ select_minor_rival():
     sum = 0
     for v, _ in scores[]:
       sum += v
-    dice = randi(0, sum)
+    $sandbox_randi(dice, 0, sum, global.sandbox_seed_roll)
 
     weights[].resize(candidates[].size())
     for v, idx in scores[]:
@@ -239,7 +241,7 @@ shuffle_political_party_popularities():
   # Shuffle the remaining ideologies with Fisher-Yates
   last = copy[].size() - 1
   for i in range(last, 0, -1):
-    j = randi(0, i)
+    $sandbox_randi(j, 0, i, global.sandbox_seed_roll)
     temp = copy[i]
     copy[i] = copy[j]
     copy[j] = temp
@@ -258,7 +260,7 @@ shuffle_political_party_popularities():
 
     rand_min = 15 - i * 5 # 15, 10, 5
     rand_max = 24 - i * 5 # 24, 19, 14
-    rand_pop = randi(rand_min, rand_max)
+    $sandbox_randi(rand_pop, rand_min, rand_max, global.sandbox_seed_roll)
 
     $set_political_party(var:party, rand_pop)
     budget -= rand_pop
@@ -454,6 +456,83 @@ sandbox_log_tyranny_band_if_changed():
       $sandbox_log_tyranny(tyranny_band_authoritarian)
     else:
       $sandbox_log_tyranny(tyranny_band_despotic)
+
+
+# A war goal the AI aggressor of a live arc gets on a submitted target after the
+# submit, for example from a path focus, is taken back (ticket 118). A human
+# aggressor keeps it. Covered subjects go first: has_wargoal_against is also true
+# for the overlord of a country the war goal is on.
+sandbox_take_back_arc_wargoals():
+  if is_live_scenario_driving_aggressor() and is_ai(yes):
+    for v, _ in global.sandbox_covered_targets[]:
+      if v in global.sandbox_submitted_targets[]:
+        sandbox_wargoal_target = v
+        $sandbox_take_back_wargoal(weekly)
+    for v, _ in global.sandbox_submitted_targets[]:
+      sandbox_wargoal_target = v
+      $sandbox_take_back_wargoal(weekly)
+
+
+# The pacts the aggressor holds with a declared target when the arc is picked.
+# From sandbox_pick_scenario() and the repick, after sandbox_seed_actors().
+sandbox_record_arc_pacts():
+  set_global_flag(sandbox_arc_pacts_recorded)
+  global.&sandbox_arc_old_pacts[].clear()
+  if global.sandbox_aggressor != 0:
+    var:global.sandbox_aggressor:
+      for v, _ in global.sandbox_targets[]:
+        sandbox_arc_pact_other = v
+        var:sandbox_arc_pact_other:
+          if has_non_aggression_pact_with(PREV):
+            global.&sandbox_arc_old_pacts[].add(THIS)
+
+
+# The AI aggressor of a live arc keeps no pact with an AI declared target. The
+# AI does not obey a diplo_action strategy for pacts (ticket 113), so the weekly
+# pass ends one signed during the arc and releases both sides. Not touched: a
+# pact older than the arc (it ends at the defy), the pact of a target that
+# submitted, and a pact with a human on either side. A pact the game refuses to
+# end stays and is tried again next week.
+sandbox_end_arc_pacts():
+  if is_live_scenario_driving_aggressor() and has_global_flag(sandbox_arc_pacts_recorded):
+    # An old pact that is gone is not old when it is signed again.
+    sandbox_arc_pacts_gone[].clear()
+    for v, _ in global.sandbox_arc_old_pacts[]:
+      if v not in &na_pacts[]:
+        sandbox_arc_pacts_gone[].add(v)
+    for v, _ in sandbox_arc_pacts_gone[]:
+      global.&sandbox_arc_old_pacts[].erase(v)
+    sandbox_arc_pacts_new[].clear()
+    if is_ai(yes):
+      for v, _ in &na_pacts[]:
+        if v in global.sandbox_targets[] and v not in global.sandbox_submitted_targets[] and v not in global.sandbox_arc_old_pacts[]:
+          sandbox_arc_pacts_new[].add(v)
+    for v, _ in sandbox_arc_pacts_new[]:
+      sandbox_arc_pact_other = v
+      sandbox_arc_pact_ai = 0
+      sandbox_arc_pact_left = 0
+      var:sandbox_arc_pact_other:
+        if is_ai(yes):
+          sandbox_arc_pact_ai = 1
+          $sandbox_break_pact(PREV)
+          if has_non_aggression_pact_with(PREV):
+            sandbox_arc_pact_left = 1
+      if sandbox_arc_pact_ai == 1:
+        sandbox_log_old = honor
+        sandbox_log_new = honor
+        sandbox_log_delta = 0
+        sandbox_log_other = sandbox_arc_pact_other
+        sandbox_log_slot = -1
+        if sandbox_arc_pact_other not in &prev_na_pacts[]:
+          $sandbox_log_honor(honor_arc_pact_signed)
+        if sandbox_arc_pact_left == 1:
+          # The line above, when written, cleared the partner.
+          sandbox_log_other = sandbox_arc_pact_other
+          sandbox_log_slot = -1
+          $sandbox_log_honor(honor_arc_pact_end_failed)
+        else:
+          $release_pact(sandbox_arc_pact_other, THIS, arc_pact)
+          $release_pact(THIS, sandbox_arc_pact_other, arc_pact)
 
 
 # Persistent snapshots: last week in prev_* , this week rebuilt in guaranting / na_pacts.
@@ -700,8 +779,12 @@ sandbox_lapse_guarantee():
           sandbox_mark_hit = 1
           sandbox_mark_honor = honor
           sandbox_mark_t = months_elapsed
-          &guaranting[].erase(sandbox_mark_other)
-          &prev_guaranting[].erase(sandbox_mark_other)
+          # Asked one by one: the game logs an error for a value that is not there,
+          # and an obligation younger than a week is in one snapshot only.
+          if sandbox_mark_other in &guaranting[]:
+            &guaranting[].erase(sandbox_mark_other)
+          if sandbox_mark_other in &prev_guaranting[]:
+            &prev_guaranting[].erase(sandbox_mark_other)
           if sandbox_mark_keeps_window != 1:
             for v, idx in &dropped_guarantees[]:
               if v == sandbox_mark_other:
@@ -723,14 +806,53 @@ sandbox_release_pact():
             sandbox_mark_hit = 1
             sandbox_mark_honor = honor
             sandbox_mark_t = months_elapsed
-            &na_pacts[].erase(sandbox_mark_other)
-            &prev_na_pacts[].erase(sandbox_mark_other)
+            if sandbox_mark_other in &na_pacts[]:
+              &na_pacts[].erase(sandbox_mark_other)
+            if sandbox_mark_other in &prev_na_pacts[]:
+              &prev_na_pacts[].erase(sandbox_mark_other)
             if sandbox_mark_keeps_window != 1:
               for v, idx in &dropped_pacts[]:
                 if v == sandbox_mark_other:
                   &dropped_pacts[].remove_at(idx)
                   &dropped_pacts_month[].remove_at(idx)
                   break
+
+
+# Called through $forget_windows (common/macros.hml). Every window entry that
+# sandbox_mark_side holds towards sandbox_mark_other goes: a treaty dropped twice
+# in 6 months left two. The other entries are copied out and written back, as
+# expire_dropped_obligations() does; no loop here needs a break.
+sandbox_forget_windows():
+  hidden_effect:
+    if is_sandbox_mode_on():
+      var:sandbox_mark_side:
+        keep[].clear()
+        keep_month[].clear()
+        for v, idx in &dropped_pacts[]:
+          if not v == sandbox_mark_other:
+            m = dropped_pacts_month[idx]
+            keep[].add(v)
+            keep_month[].add(m)
+        &dropped_pacts[].clear()
+        &dropped_pacts_month[].clear()
+        for v, _ in keep[]:
+          &dropped_pacts[].add(v)
+        for v, _ in keep_month[]:
+          &dropped_pacts_month[].add(v)
+
+        keep[].clear()
+        keep_month[].clear()
+        for v, idx in &dropped_guarantees[]:
+          if not v == sandbox_mark_other:
+            m = dropped_guarantees_month[idx]
+            keep[].add(v)
+            keep_month[].add(m)
+        &dropped_guarantees[].clear()
+        &dropped_guarantees_month[].clear()
+        for v, _ in keep[]:
+          &dropped_guarantees[].add(v)
+        for v, _ in keep_month[]:
+          &dropped_guarantees_month[].add(v)
 
 
 # on_civil_war_end, ROOT = winner (docs/gdd/Honor System.md, "Obligations ended
@@ -826,6 +948,8 @@ update_honor_gain_monthly_factor():
       allies += 1
 
   apply_honor_for_dropped_obligations()
+  sandbox_end_arc_pacts()
+  sandbox_take_back_arc_wargoals()
 
   &prev_guaranting[].clear()
   for v, _ in &guaranting[]:
@@ -1032,6 +1156,52 @@ sandbox_forget_ended_attacks():
     &sandbox_attackers[].add(v)
 
 
+# The ruling party as last seen, which on_ruling_party_change is compared with.
+# Stored at initialisation, at every hook call, on a civil-war victory and on each
+# weekly pass, which also gives it to a save made before it was recorded.
+sandbox_store_ruling_party():
+  &sandbox_ruling_party = current_party_ideology_group
+
+
+# on_ruling_party_change. The game also calls the hook when a script sets the
+# party that already rules, and can call it twice in an hour, so the reroll needs
+# a stored party that differs from the one ruling now. It is tested with
+# has_government on the stored token, as the game's operations do. A country not
+# initialised yet has no ruler to inherit from: its first weekly pass rolls one.
+sandbox_on_ruling_party_change():
+  sandbox_party_new = current_party_ideology_group
+  sandbox_party_known = 0
+  sandbox_party_same = 0
+  if has_variable(sandbox_ruling_party):
+    sandbox_party_known = 1
+    sandbox_party_old = sandbox_ruling_party
+    if has_government(var:sandbox_ruling_party):
+      sandbox_party_same = 1
+  sandbox_store_ruling_party()
+  if sandbox_party_known == 1 and sandbox_party_same == 0 and has_country_flag(sandbox_initialized):
+    if has_global_flag(sandbox_log_honor):
+      log("#sandbox [GetDateText] [THIS.GetTag] honor_party_reroll old=[?sandbox_party_old.GetTokenKey] new=[?sandbox_party_new.GetTokenKey] t=[?months_elapsed]")
+    inherit_honor_on_ruling_party_change()
+  else:
+    if has_global_flag(sandbox_log_honor):
+      if sandbox_party_same == 1:
+        log("#sandbox [GetDateText] [THIS.GetTag] honor_party_skip reason=same_party old=[?sandbox_party_old.GetTokenKey] new=[?sandbox_party_new.GetTokenKey] t=[?months_elapsed]")
+      elif sandbox_party_known == 1:
+        log("#sandbox [GetDateText] [THIS.GetTag] honor_party_skip reason=new_country old=[?sandbox_party_old.GetTokenKey] new=[?sandbox_party_new.GetTokenKey] t=[?months_elapsed]")
+      else:
+        log("#sandbox [GetDateText] [THIS.GetTag] honor_party_skip reason=no_record old=none new=[?sandbox_party_new.GetTokenKey] t=[?months_elapsed]")
+    # A new leader of the same party may carry no band trait, or a stale one.
+    if has_country_flag(sandbox_initialized):
+      &prev_honor = 999
+      &prev_tyranny = 999
+      update_country_leader_traits()
+  # The faction-exit exemption is for a government that changed (ADR-0020), so a
+  # call for the party that already ruled does not give it. Without a stored party
+  # a change cannot be ruled out, and the exemption stands.
+  if sandbox_party_same == 0:
+    sandbox_honor_note_government_change()
+
+
 inherit_honor_on_ruling_party_change():
   old = honor
   &prev_honor = 999
@@ -1040,7 +1210,7 @@ inherit_honor_on_ruling_party_change():
   if is_ai(no):
     &honor = 0.5 * old
   else:
-    offset = randi(0, 100)
+    $sandbox_randi(offset, 0, 100, global.sandbox_seed_roll)
     offset -= 50
     &honor = clamp(0.5 * old + offset, -100, 100)
   sandbox_log_old = old
@@ -1057,9 +1227,7 @@ inherit_honor_on_ruling_party_change():
 inherit_tyranny_on_ruling_party_change():
   set_tyranny_range_from_government()
   old = tyranny
-  span = max_tyranny - min_tyranny
-  roll = randi(0, span)
-  roll += min_tyranny
+  $sandbox_randi(roll, min_tyranny, max_tyranny, global.sandbox_seed_roll)
   half_old = 0.5 * old
   half_new = 0.5 * roll
   &prev_tyranny = 999
@@ -1073,13 +1241,15 @@ inherit_tyranny_on_ruling_party_change():
 
 
 reset_honor_for_new_ruler():
+  sandbox_store_ruling_party()
   sandbox_log_old = honor
   &prev_honor = 999
   # Human winner starts the new regime at 0. AI winner rolls a fresh ruler.
   if is_ai(no):
     &honor = 0
   else:
-    &honor = randi(-100, 100)
+    $sandbox_randi(honor_roll, -100, 100, global.sandbox_seed_roll)
+    &honor = honor_roll
   sandbox_log_new = honor
   sandbox_log_delta = honor - sandbox_log_old
   sandbox_log_slot = -1
@@ -1151,7 +1321,8 @@ sandbox_honor_remember_overlord():
 # A member's walk-out is charged an hour after the call, because what forced it
 # may only show by then (docs/gdd/Honor System.md "Leaving a faction").
 # THIS = the leaver, FROM = the leader; the hook sets probe_overlord (0 when the
-# leaver is nobody's subject).
+# leaver is nobody's subject) and probe_war (0 peace, 1 war, 2 only wars the
+# leader started).
 sandbox_honor_book_exit():
   set_country_flag(sandbox_honor_exit_pending)
   # The charge expires with this flag, which lives a day like the marks the
@@ -1161,6 +1332,7 @@ sandbox_honor_book_exit():
     value(1)
     days(1)
   &sandbox_exit_leader = FROM
+  &sandbox_exit_day = global.num_days
   &sandbox_exit_disbanded = 0
   &sandbox_exit_overlord = probe_overlord
   &sandbox_exit_overlord_in = probe_overlord_in
@@ -1168,9 +1340,7 @@ sandbox_honor_book_exit():
   &sandbox_exit_gov_changed = 0
   if has_country_flag(sandbox_honor_gov_changed):
     &sandbox_exit_gov_changed = 1
-  &sandbox_exit_war = 0
-  if FROM->has_war():
-    &sandbox_exit_war = 1
+  &sandbox_exit_war = probe_war
   country_event:
     id(sandbox_honor_exit.1)
     hours(1)
@@ -1186,17 +1356,32 @@ sandbox_honor_excuse_members():
       &sandbox_exit_disbanded = 1
 
 
+# THIS = the leaver, with a pending exit. An outdated one is dropped, any other is
+# judged. The date is tested as well as the flag: the event of a country that
+# stops existing within the hour waits until the country is back, and whether a
+# day flag runs out meanwhile is not known. global.num_days is the game's
+# calendar. A charge booked before the date was stored reads day 0 and is dropped.
+sandbox_honor_settle_exit():
+  probe_exit_age = global.num_days - sandbox_exit_day
+  if probe_exit_age > 1:
+    sandbox_honor_expire_exit()
+  else:
+    sandbox_honor_judge_exit()
+
+
 # THIS = the leaver. Drops or charges its pending exit. Nothing if the leader has
 # disbanded the faction since the call: that goes first, like the dissolved
 # branch at the call, so it uses up no mark and the order of the engine's calls
-# does not change the result. Nothing either for a country set free, or for a
+# does not change the result. Nothing either for a country that is in the
+# stored leader's faction again: it goes before the freed and subject tests, so
+# their marks stay for a later real exit. Nothing for a country set free, or for a
 # subject whose overlord has left that faction too. "Has left" is out of it now,
 # and either a member at our call or seen leaving it (the engine may call the
 # overlord first); an overlord that was never a member has not. A country is also
 # free when it stopped being a subject in the last 8 days and the faction it left
 # is its former overlord's: led by it, still holding it, or left by it within a
 # day.
-sandbox_honor_settle_exit():
+sandbox_honor_judge_exit():
   clr_country_flag(sandbox_honor_exit_pending)
   clr_country_flag(sandbox_honor_exit_fresh)
   probe_from = sandbox_exit_leader
@@ -1228,9 +1413,16 @@ sandbox_honor_settle_exit():
           var:probe_overlord:
             if is_in_faction_with(PREV):
               probe_overlord_left = 0
+  probe_returned = 0
+  if country_exists(probe_from):
+    var:probe_from:
+      if is_in_faction_with(PREV):
+        probe_returned = 1
   # Either of the freed tests excuses one exit: both flags are used up with it.
   if sandbox_exit_disbanded == 1:
     $sandbox_log_leave_skip(honor_leave_skip_dissolved)
+  elif probe_returned == 1:
+    $sandbox_log_leave_skip(honor_leave_skip_returned)
   elif has_country_flag(sandbox_honor_freed):
     clr_country_flag(sandbox_honor_freed)
     clr_country_flag(sandbox_honor_was_subject)
@@ -1247,16 +1439,20 @@ sandbox_honor_settle_exit():
   elif sandbox_exit_war == 1:
     sandbox_log_other = probe_from
     $add_honor(-30, honor_leave_faction_war)
+  elif sandbox_exit_war == 2:
+    sandbox_log_other = probe_from
+    $add_honor(-10, honor_leave_faction_own_war)
   else:
     sandbox_log_other = probe_from
     $add_honor(-10, honor_leave_faction_peace)
 
 
-# THIS = a country whose ruling party just changed. Whether it comes before or
-# after the leave call of the same hour is up to the engine: before, the flag is
-# read at the booking; after, the pending charge is marked here. The flag is
-# cleared an hour later (sandbox_honor_exit.2); its day is only a backstop, and
-# the booking rewrites sandbox_exit_gov_changed, so no mark outlives its exit.
+# THIS = a country whose ruling party changed, or may have. Whether it comes
+# before or after the leave call of the same hour is up to the engine: before,
+# the flag is read at the booking; after, the pending charge is marked here. The
+# flag is cleared an hour later (sandbox_honor_exit.2); its day is only a
+# backstop, and the booking rewrites sandbox_exit_gov_changed, so no mark
+# outlives its exit.
 sandbox_honor_note_government_change():
   set_country_flag:
     flag(sandbox_honor_gov_changed)
@@ -1269,19 +1465,30 @@ sandbox_honor_note_government_change():
     &sandbox_exit_gov_changed = 1
 
 
-# THIS = a country whose booked charge outlived sandbox_honor_exit_fresh, so its
-# event did not run. Dropped, not charged: by now the marks that tell a forced
-# exit from a walk-out are gone (docs/gdd/Honor System.md "Leaving a faction").
+# THIS = a country whose booked charge outlived sandbox_honor_exit_fresh or is
+# older than a day, so its event did not run in time. Dropped, not charged: by
+# now the marks that tell a forced exit from a walk-out are gone
+# (docs/gdd/Honor System.md "Leaving a faction").
 sandbox_honor_expire_exit():
   clr_country_flag(sandbox_honor_exit_pending)
+  clr_country_flag(sandbox_honor_exit_fresh)
   probe_from = sandbox_exit_leader
   $sandbox_log_leave_skip(honor_leave_skip_expired)
+
+
+# Drawn once, in on_startup and outside any event, where the engine's numbers
+# differ from game to game (ticket 114; sandbox_randi adds them to the rolls).
+sandbox_draw_seeds():
+  global.&sandbox_seed_arc = randi(0, 99999)
+  global.&sandbox_seed_variant = randi(0, 99999)
+  global.&sandbox_seed_roll = randi(0, 99999)
 
 
 # Roll the cooldown that holds the slot after a capped civil war ends
 # (docs/gdd/Civil Wars.md "Cooldown"). Global: one slot, one cooldown.
 sandbox_civil_war_roll_cooldown():
-  global.&sandbox_civil_war_cooldown = randi(0, 12)
+  $sandbox_randi(cooldown_roll, 0, 12, global.sandbox_seed_roll)
+  global.&sandbox_civil_war_cooldown = cooldown_roll
 
 
 # Decrement the cooldown once a month (docs/gdd/Civil Wars.md "Cooldown").
@@ -1799,8 +2006,8 @@ reset_tyranny_for_new_ruler():
   set_tyranny_range_from_government()
   sandbox_log_old = tyranny
   &prev_tyranny = 999
-  &tyranny = randi(min_tyranny, max_tyranny)
-  &tyranny = clamp(tyranny, -100, 100)
+  $sandbox_randi(tyranny_roll, min_tyranny, max_tyranny, global.sandbox_seed_roll)
+  &tyranny = clamp(tyranny_roll, -100, 100)
   sandbox_log_new = tyranny
   sandbox_log_delta = tyranny - sandbox_log_old
   sandbox_log_slot = -1
@@ -2088,15 +2295,15 @@ update_rivalry_monthly():
 
 fill_rival_vacancies():
   if rivals[0] == 0:
-    roll = randi(1, 6)
+    $sandbox_randi(roll, 1, 6, global.sandbox_seed_roll)
     if roll == 1:
       select_major_rival()
   if rivals[1] == 0:
-    roll = randi(1, 6)
+    $sandbox_randi(roll, 1, 6, global.sandbox_seed_roll)
     if roll == 1:
       select_minor_rival()
   if rivals[2] == 0:
-    roll = randi(1, 6)
+    $sandbox_randi(roll, 1, 6, global.sandbox_seed_roll)
     if roll == 1:
       select_minor_rival()
 
@@ -2293,11 +2500,46 @@ sandbox_economic_embargo_review():
         reason = 0
         if not country_exists(var:t):
           reason = 1
-        elif is_ally_with(var:t) or is_in_faction_with(var:t) or has_non_aggression_pact_with(var:t):
-          reason = 3
-        elif held >= 6 and not $is_rivalry_at_least(var:t, 60):
-          reason = 2
-        if reason != 0:
+        else:
+          sandbox_ec_live = 0
+          var:t:
+            if is_embargoed_by(PREV):
+              sandbox_ec_live = 1
+          if has_war_with(var:t):
+            reason = 4
+          elif sandbox_ec_live == 0:
+            reason = 5
+          elif is_ally_with(var:t) or is_in_faction_with(var:t) or has_non_aggression_pact_with(var:t):
+            reason = 3
+          elif held >= 6 and not $is_rivalry_at_least(var:t, 60):
+            reason = 2
+        if reason == 4 or reason == 5:
+          # No lift in either case. 4: the two countries are at war (ticket 106).
+          # An embargo the game still shows (sent during the war, or in an older
+          # save) is broken first, so that it does not outlive the war with no
+          # ledger entry; a country at war with us is not us, so break_embargo
+          # never gets a self-tag here. There is no pause after a war. 5: the
+          # game no longer has the embargo and there is no war (ticket 107):
+          # the same pause as after a lift, or it is sent again at once.
+          if reason == 4:
+            if sandbox_ec_live == 1:
+              break_embargo(var:t)
+          else:
+            sandbox_ec_tag = t
+            sandbox_economic_embargo_cooldown_add()
+          sandbox_log_other = t
+          sandbox_log_old = held
+          sandbox_log_new = 0
+          sandbox_log_delta = 0 - held
+          sandbox_log_age = held
+          sandbox_log_slot = i
+          if reason == 4:
+            $sandbox_log_economic(ec_embargo_ledger_cleared)
+          else:
+            $sandbox_log_economic(ec_embargo_dropped)
+          &embargoes[i] = 0
+          &embargo_since[i] = 0
+        elif reason != 0:
           # Defence in depth (issue 03): a stale self-tag must not reach
           # break_embargo, which errors with "can't have a relation to yourself".
           if not tag(var:t):
@@ -2333,13 +2575,17 @@ sandbox_economic_embargo_review():
 
 
 # Temp: sandbox_ec_tag. Record a six-month re-embargo cooldown for it in the
-# first free ledger slot.
+# first free ledger slot. The caller walks its own slots with `i`, so this walk
+# has a variable of its own (ticket 104). No `break`: the effect runs once per
+# lift, and nothing sets a break variable back.
 sandbox_economic_embargo_cooldown_add():
-  for i in range(3):
-    if embargo_cooldown[i] == 0:
-      &embargo_cooldown[i] = sandbox_ec_tag
-      &embargo_cooldown_month[i] = months_elapsed
-      break
+  sandbox_ec_recorded = 0
+  for sandbox_ec_slot in range(3):
+    if sandbox_ec_recorded == 0:
+      if embargo_cooldown[sandbox_ec_slot] == 0:
+        &embargo_cooldown[sandbox_ec_slot] = sandbox_ec_tag
+        &embargo_cooldown_month[sandbox_ec_slot] = months_elapsed
+        sandbox_ec_recorded = 1
 
 
 # Send at most one embargo a month: the first slot at Feud whose target exists,
@@ -2362,7 +2608,9 @@ sandbox_economic_embargo_send():
           r = rivalry[i]
           if t != 0:
             if r >= 75:
-              if $can_act_hostile_towards(var:t):
+              # A war enemy does not trade with us, so an embargo on it only
+              # takes a slot (ticket 106). The walk goes on to the next rival.
+              if $can_act_hostile_towards(var:t) and not has_war_with(var:t):
                 if not $is_embargoed_by_us(var:t):
                   if not $embargo_cooldown_holds(var:t):
                     # Defence in depth (issue 03): the scorers exclude the

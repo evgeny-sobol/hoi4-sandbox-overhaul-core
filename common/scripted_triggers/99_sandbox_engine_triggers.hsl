@@ -4,8 +4,8 @@
 is_scenario_enemy_of_PREV:
   THIS in PREV.scenario_enemies[]
 
-# ROOT owns at least one declared scenario enemy while the ladder is live.
-# Used to gate the shared war-focus weight boost (any arc, aggressor only).
+# ROOT owns at least one declared scenario enemy while the ladder is live: the
+# aggressor or a declared target. Never the test for a scenario weight.
 is_live_scenario_aggressor:
   is_sandbox_mode_on()
   global.sandbox_scenario > 0
@@ -15,7 +15,8 @@ is_live_scenario_aggressor:
 
 # ROOT is the live scenario Aggressor itself (exact tag match, unlike
 # is_live_scenario_aggressor which also matches declared targets because
-# scenario_enemies[] is populated symmetrically). Used by buildup and restraint.
+# scenario_enemies[] is populated symmetrically). Used by the scenario focus
+# weights (`$ai_scenario_focus_*` and the `after` form), buildup and restraint.
 is_live_scenario_driving_aggressor:
   is_sandbox_mode_on()
   global.sandbox_scenario > 0

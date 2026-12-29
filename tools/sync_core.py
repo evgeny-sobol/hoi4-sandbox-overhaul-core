@@ -30,6 +30,9 @@ Core-owned paths inside each mod (authoritative copy lives here):
     common/opinion_modifiers/99_sandbox_opinion_modifiers.hsl
     common/scorers/country/99_sandbox_scorer.hsl
 
+Each mod also holds common/sandbox_state_lists.hml (the state ids of the owner
+lists, vanilla or Rt56). It has no core copy, so the sync never touches it.
+
 Per-mod authoring trees are never synced either:
   docs/scenarios/  (one TOML arc spec per arc per mod; see ADR-0002)
 
@@ -73,6 +76,7 @@ EXPECTED_ONLY_CORE = {
 # check_cw_fuses.py is shared; its baseline (check_cw_fuses_baseline) is per-mod
 # and is never synced: each mod's baseline is built from its own merged roots.
 SHARED_MISC = [
+    ".scratch/scripts/analyze_war_focus_targets.py",
     ".scratch/scripts/check_acceptance_static.py",
     ".scratch/scripts/check_derail_arms.py",
     ".scratch/scripts/check_focus_splices.py",

@@ -1,6 +1,16 @@
 is_sandbox_mode_on:
   has_global_flag(sandbox_mode_enabled)
 
+# May PREV take THIS into its faction without asking? Leaving a faction costs
+# THIS Honor, so in sandbox mode a THIS that is in another faction stays there
+# (ticket 99).
+sandbox_free_to_join_PREV:
+  OR:
+    is_sandbox_mode_on(no)
+    is_in_faction(no)
+    is_in_faction_with(PREV)
+    is_subject_of(PREV)
+
 is_sandbox_census_country:
   OR:
     tag(GER)
@@ -13,26 +23,37 @@ is_sandbox_census_country:
     tag(FIN)
     tag(HUN)
 
-# THIS = target, PREV = would-be attacker. Required Honor band depends on
-# the relation: NAP → Inglorious or worse, guarantee → Dishonorable or worse,
-# faction → Treacherous. Non-friends are always allowed.
+# May a focus of the attacker take a war goal on THIS? The rule is in
+# macros.hml, `wargoal_allowed_for`. PREV = attacker; ROOT = attacker for a test made
+# inside a state scope, where PREV is the state.
 can_PREV_get_wargoal_on_THIS:
-  OR:
-    # Declared scenario enemies never need a band (docs/gdd/Scenarios.md).
-    THIS in PREV.scenario_enemies[]
-    is_friend_of_PREV(no)
-    AND:
-      is_ally_with(PREV)
-      PREV->is_treacherous_leader()
-    AND:
-      not is_ally_with(PREV)
-      is_guaranteed_by(PREV)
-      PREV->is_dishonorable_leader()
-    AND:
-      not is_ally_with(PREV)
-      not is_guaranteed_by(PREV)
-      has_non_aggression_pact_with(PREV)
-      PREV->is_honored_leader(no)
+  $wargoal_allowed_for(PREV)
+
+# Vanilla owns the name `can_ROOT_get_wargoal_on_THIS` (a narrower test that
+# its own focus trees use), so ours carries the prefix.
+sandbox_can_ROOT_get_wargoal_on_THIS:
+  $wargoal_allowed_for(ROOT)
+
+# The war goal a player presses on a Feud rival, decision
+# `sandbox_press_casus_belli`: the same Honor bands without the exemption of
+# the own hierarchy, which is for focuses only. PREV = attacker.
+sandbox_can_PREV_press_casus_on_THIS:
+  if not tag(PREV):
+    OR:
+      THIS in PREV.scenario_enemies[]
+      sandbox_is_any_friend_of_PREV(no)
+      $wargoal_band_allowed_for(PREV)
+
+sandbox_is_any_friend_of_PREV:
+  $is_other_friend_of(PREV)
+
+# THIS is a friend of ROOT that a betrayal focus of ROOT can hit: the AI
+# weighs its Honor. Declared scenario enemies are no betrayal.
+is_betrayal_target_of_ROOT:
+  not tag(ROOT)
+  not sandbox_is_hierarchy_of_ROOT()
+  is_friend_of_ROOT()
+  not THIS in ROOT.scenario_enemies[]
 
 has_same_ideology_as_PREV:
   custom_trigger_tooltip:
@@ -105,10 +126,51 @@ has_enemy_ideology_with_PREV:
         has_government(communism)
 
 is_friend_of_PREV:
-  $is_friend_of(PREV)
+  $is_foreign_friend_of(PREV)
+
+# Our own hierarchy: our subject, our overlord or another subject of the same
+# overlord. The game counts all three as allies, but a focus on them asks for
+# no war goal band and is no betrayal (docs/gdd/National Focuses.md, tickets
+# scenario-engine-regressions/84 and 85). THIS = the country a focus aims at;
+# the suffix says where the focus country is.
+sandbox_is_hierarchy_of_PREV:
+  OR:
+    is_subject_of(PREV)
+    PREV->is_subject_of(PREV)
+    sandbox_is_fellow_subject_of_PREV()
+
+sandbox_is_hierarchy_of_ROOT:
+  OR:
+    is_subject_of(ROOT)
+    ROOT->is_subject_of(PREV)
+    sandbox_is_fellow_subject_of_ROOT()
+
+# An existing country outside our own hierarchy, PREV = the focus country. For
+# the weights that count a named target as somebody to fight.
+sandbox_is_outside_hierarchy_of_PREV:
+  exists(yes)
+  not sandbox_is_hierarchy_of_PREV()
+
+sandbox_is_fellow_subject_of_PREV:
+  is_subject(yes)
+  overlord:
+    PREV.PREV:
+      is_subject_of(PREV)
+
+sandbox_is_fellow_subject_of_ROOT:
+  is_subject(yes)
+  overlord:
+    ROOT:
+      is_subject_of(PREV)
 
 is_friend_of_ROOT:
   $is_friend_of(ROOT)
+
+# `is_friend_of_ROOT` for the weights of a focus: the own hierarchy is no
+# betrayal. A caller outside a focus uses `is_friend_of_ROOT`.
+is_foreign_friend_of_ROOT:
+  is_friend_of_ROOT()
+  not sandbox_is_hierarchy_of_ROOT()
 
 is_friend_of_FROM:
   $is_friend_of(FROM)
@@ -481,10 +543,14 @@ sandbox_cw_kin_candidate:
 # closes the focuses that follow it.
 sandbox_romanov_path_lost:
   OR:
-    AND:
-      not has_completed_focus(SOV_beaten_but_not_defeated)
-      raw check_variable: { SOV_great_purge_counter > 0 }
+    sandbox_romanov_purged()
     SOV_soviet_civil_war_not_started(no)
+
+# The Great Purge part alone, named by arc 17/19 as `gate.hold_lost`: it ends a
+# held arc, so the arc's own civil war must not make it true.
+sandbox_romanov_purged:
+  not has_completed_focus(SOV_beaten_but_not_defeated)
+  raw check_variable: { SOV_great_purge_counter > 0 }
 
 # monarchical_great_britain: Edward VIII gave up the throne without the
 # director's grant.
@@ -501,6 +567,62 @@ sandbox_eng_refused_to_abdicate:
   has_country_flag(edward_viii_refused_to_abdicate_flag)
   not has_country_flag(ENG_abdication_crisis_changed_mind)
 
+# communist_america: a USA path the player fixed in the game rules, other than
+# the communist one, keeps the arc out of the pool. A pinned arc is not tested.
+sandbox_usa_rule_against_communism:
+  OR:
+    raw has_game_rule: { rule = USA_ai_behavior option = FASCIST }
+    raw has_game_rule: { rule = USA_ai_behavior option = DEMOCRATIC_HISTORICAL }
+    raw has_game_rule: { rule = USA_ai_behavior option = DEMOCRATIC_ALTERNATE }
+
+# militarist_japan: a Japan line the player fixed in the game rules, other than
+# the fascist one, keeps the arc out of the pool. A pinned arc is not tested.
+sandbox_japan_rule_against_militarism:
+  OR:
+    raw has_game_rule: { rule = JAP_ai_behavior option = COMMUNIST }
+    raw has_game_rule: { rule = JAP_ai_behavior option = COMMUNIST_2 }
+    raw has_game_rule: { rule = JAP_ai_behavior option = DEMOCRATIC }
+    raw has_game_rule: { rule = JAP_ai_behavior option = NEUTRALITY }
+
+# All three political advisor slots are taken.
+sandbox_usa_advisor_slots_full:
+  amount_taken_ideas:
+    raw amount > 2
+    raw slots: { political_advisor }
+
+# communist_america: Earl Browder is still to be handed over and there is no
+# slot for him. The director dismisses nobody.
+sandbox_usa_no_slot_for_browder:
+  has_completed_focus(USA_suspend_the_presecution)
+  not has_idea(earl_browder)
+  not sandbox_communist_america_hold_passed()
+  sandbox_usa_advisor_slots_full()
+
+# communist_america: the way to hire Earl Browder is closed. Until
+# USA_suspend_the_presecution is completed it is open whatever the other two
+# focuses say: that focus's reward gives him to an AI with the communist line.
+sandbox_usa_browder_way_closed:
+  has_completed_focus(USA_suspend_the_presecution)
+  not has_idea(earl_browder)
+  not sandbox_communist_america_hold_passed()
+  OR:
+    has_completed_focus(USA_neutrality_act)
+    raw focus_progress: { focus = USA_neutrality_act progress > 0 }
+    has_completed_focus(USA_limited_intervention)
+    raw focus_progress: { focus = USA_limited_intervention progress > 0 }
+
+
+# communist_america: the government the trunk of the arc asks for. Vanilla and
+# Rt56 keep USA_continue_the_new_deal and USA_agricultural_adjustment_act for a
+# democracy; the arc's own USA takes them under communism too, while the arc is
+# live. THIS = the focus owner.
+sandbox_usa_arc_government:
+  OR:
+    has_government(democratic)
+    AND:
+      has_government(communism)
+      is_live_scenario_driving_aggressor()
+      global.sandbox_scenario == 12
 
 # The one country that runs the global upkeep (docs/gdd/Scenarios.md "Monthly
 # host chain"): HAI while it exists, else the next existing country of the
@@ -567,6 +689,18 @@ sandbox_is_ignored_enemy:
   not is_guaranteed_by(ROOT)
   not has_non_aggression_pact_with(ROOT)
   not sandbox_is_civil_war_opponent()
+
+
+# THIS = a faction leader at war. Every war it fights is one it started: it
+# defends in none, it is in no civil war of its own, and a present enemy records
+# it as its attacker (sandbox_remember_attack()). With no such record it only
+# joined an ally's attack, or the war is older than the record
+# (docs/gdd/Honor System.md "Leaving a faction").
+sandbox_only_own_war:
+  not has_defensive_war()
+  not sandbox_in_civil_war()
+  any_enemy_country:
+    PREV in sandbox_attackers[]
 
 
 # THIS = an enemy of PREV: is it the other side of PREV's own civil war? Every

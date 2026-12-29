@@ -359,7 +359,8 @@ macro can_act_hostile_towards(_tag_):
   not has_non_aggression_pact_with(_tag_)
 
 # Our own embargo ledger holds _tag_ (three-slot bound, issue 03). The engine
-# has no reverse query for our embargoes, so the ledger is the only source.
+# keeps no list of our embargoes (is_embargoed_by answers for one known target),
+# so the ledger is our record of whom we embargo.
 macro is_embargoed_by_us(_tag_):
   OR:
     embargoes[0] == _tag_
@@ -390,6 +391,31 @@ macro is_friend_of(_country_):
       is_guaranteed_by(_country_)
       has_non_aggression_pact_with(_country_)
 
+# `is_friend_of` that is false for the country itself, which the game counts as
+# its own ally. For the player's casus belli on a rival; the focuses use
+# `is_foreign_friend_of`.
+macro is_other_friend_of(_country_):
+  custom_override_tooltip:
+    tooltip(LocKey_is_friend_of_{_country_}_tt)
+    not tag(_country_)
+    OR:
+      is_ally_with(_country_)
+      is_guaranteed_by(_country_)
+      has_non_aggression_pact_with(_country_)
+
+# `is_other_friend_of` that is false inside the country's own hierarchy too: an
+# own subject, the overlord or a fellow subject is no betrayal (docs/gdd/
+# National Focuses.md, ticket scenario-engine-regressions/85).
+macro is_foreign_friend_of(_country_):
+  custom_override_tooltip:
+    tooltip(LocKey_is_friend_of_{_country_}_tt)
+    not tag(_country_)
+    not sandbox_is_hierarchy_of_{_country_}()
+    OR:
+      is_ally_with(_country_)
+      is_guaranteed_by(_country_)
+      has_non_aggression_pact_with(_country_)
+
 macro is_rival_of(_country_):
   custom_override_tooltip:
     tooltip(LocKey_is_rival_of_{_country_}_tt)
@@ -404,16 +430,18 @@ macro ai_sandbox_modifier():
   is_sandbox_mode_on()
 
 # docs/gdd/Scenarios.md "Focus weights": scenario-specific x5 after Feud plus
-# Honor exemptions proved insufficient (s8/s9). Only the live aggressor.
+# Honor exemptions proved insufficient (s8/s9). Only the live aggressor: a
+# declared target keeps the weights of a free game, on its own arc's focuses too
+# (ticket 110).
 macro ai_scenario_focus_boost():
   factor(5)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
 
 # Variant-gated form: the boost holds only while the rolled target variant
 # matches. Shared focuses (in every variant's paths) keep the plain form.
 macro ai_scenario_focus_boost_variant(_variant_):
   factor(5)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
   global.sandbox_target_variant == _variant_
 
 # Completion-gated form (docs/gdd/Scenarios.md "Paths"): one line per focus in
@@ -426,7 +454,7 @@ macro ai_scenario_focus_gate_after(_focus_):
 # the ids in `suppress` (issue 33).
 macro ai_scenario_focus_suppress():
   factor(0)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
 
 # Arc-scoped forms (multi-arc aggressors, ADR-0014): the boost or suppress
 # holds only while the named arc is the live scenario, so two arcs sharing
@@ -434,18 +462,34 @@ macro ai_scenario_focus_suppress():
 # aggressors with more than one wired arc.
 macro ai_scenario_focus_boost_arc(_arc_):
   factor(5)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
   global.sandbox_scenario == _arc_
 
 macro ai_scenario_focus_boost_variant_arc(_arc_, _variant_):
   factor(5)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
   global.sandbox_scenario == _arc_
   global.sandbox_target_variant == _variant_
 
+# A needed focus of an arc keeps its full weight while its country drives that
+# arc: the crossroad or MIC factor above this line does not apply. The builder
+# writes these lines.
+macro unless_drives_arc(_arc_):
+  NOT:
+    AND:
+      is_live_scenario_driving_aggressor()
+      global.sandbox_scenario == _arc_
+
+macro unless_drives_arc_variant(_arc_, _variant_):
+  NOT:
+    AND:
+      is_live_scenario_driving_aggressor()
+      global.sandbox_scenario == _arc_
+      global.sandbox_target_variant == _variant_
+
 macro ai_scenario_focus_suppress_arc(_arc_):
   factor(0)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
   global.sandbox_scenario == _arc_
 
 # Civil-war AI (docs/gdd/Civil Wars.md). The 0.25 and the cap's factor(0) MUST
@@ -586,6 +630,34 @@ macro sandbox_log_sc(_event_, _id_):
   if is_sandbox_mode_on() and has_global_flag(sandbox_log_scenarios):
     log("#sandbox [GetDateText] [THIS.GetTag] _event_ _id_ sc=[?global.sandbox_scenario|.0] phase=[?global.sandbox_scenario_phase|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed] home=[?tyranny_home|.1]")
 
+# A uniform integer in [low, high] into the temp out_var (ticket 114). The
+# engine gives an event the same random numbers in every game, so each roll is
+# moved by a seed drawn once at the start of the game (sandbox_draw_seeds).
+# The raw draw stays in sandbox_draw for the telemetry.
+macro sandbox_randi(out_var, low, high, seed_var):
+  sandbox_span = high
+  sandbox_span -= low
+  sandbox_span += 1
+  sandbox_top = sandbox_span
+  sandbox_top -= 1
+  out_var = randi(0, sandbox_top)
+  sandbox_draw = out_var
+  add_to_temp_variable:
+    var(out_var)
+    value(seed_var)
+  modulo_temp_variable:
+    var(out_var)
+    value(sandbox_span)
+  add_to_temp_variable:
+    var(out_var)
+    value(low)
+
+# The raw numbers of the arc and variant rolls (ticket 114): the two seeds of
+# the game and the two draws of the engine. draw of a pinned arc reads 0.
+macro sandbox_log_sc_rolls():
+  if is_sandbox_mode_on() and has_global_flag(sandbox_log_scenarios):
+    log("#sandbox [GetDateText] [THIS.GetTag] sc_rolls seed=[?global.sandbox_seed_arc|.0],[?global.sandbox_seed_variant|.0] draw=[?sc_arc_draw|.0],[?sc_variant_draw|.0] variant=[?variant_roll|.0] sc=[?global.sandbox_scenario|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed]")
+
 # s7 diagnostic (docs/gdd/Scenarios.md "Hooks and telemetry"): strength census.
 # Reads sc_div / sc_fab temps set in-actor-scope before the call. Read-only.
 macro sandbox_log_sc_power():
@@ -642,6 +714,39 @@ macro force_assessment_factory_weight():
 macro compute_own_power():
   &own_power = num_battalions / 10 + $force_assessment_factory_weight() * num_of_military_factories
 
+# Coalition arithmetic of one aggressor-country pair (ADR-0013). Scope: the live
+# aggressor; `t` is the other country. Sets the temps pair_off, pair_def and
+# pair_ratio. Allies or Join lever members that also guarantee, ally or are
+# subject of `t` go by Honor: honorable -> defence, else offence.
+macro sandbox_pair_assessment():
+  pair_off = own_power
+  var:t:
+    pair_def = own_power
+  for other in every_other_country():
+    if not tag(var:t):
+      in_off = 0
+      if is_in_faction_with(PREV) or is_subject_of(PREV) or THIS in global.sandbox_joiners[]:
+        in_off = 1
+      in_def = 0
+      if is_in_faction_with(var:t) or is_subject_of(var:t) or has_guaranteed(var:t):
+        in_def = 1
+      var:t:
+        if is_subject_of(PREV):
+          in_def = 1
+      if in_off == 1 and in_def == 1:
+        if is_honored_leader():
+          pair_def += own_power
+        else:
+          pair_off += own_power
+      elif in_off == 1:
+        pair_off += own_power
+      elif in_def == 1:
+        pair_def += own_power
+  pair_def_safe = pair_def
+  if pair_def_safe < 1:
+    pair_def_safe = 1
+  pair_ratio = pair_off / pair_def_safe
+
 # Smooth 0.0 -> 1.0 -> 1.25 force-assessment curve from offensive/defensive ratio:
 #   <= 0.5   : 0.0
 #   0.5..1.0 : linear 0.0..1.0
@@ -679,8 +784,9 @@ macro force_assessment_init():
   fa_max_excess = 0
   fa_any = 0
 
+# The country itself is no target: shared trees name their takers.
 macro force_assessment_target_into(_tag_):
-  if country_exists(_tag_):
+  if country_exists(_tag_) and not tag(_tag_):
     fa_any = 1
     fa_own = _tag_.own_power
     fa_def = _tag_.defensive_power
@@ -697,6 +803,44 @@ macro force_assessment_scale(var_):
     fa_ratio = offensive_power / fa_eff_def
     $force_assessment_curve(fa_ratio, fa_mult)
     var_ = var_ * fa_mult
+
+# Antagonism over named tags that stand under a limit: `init`, then `into`
+# under the limit of each tag, then `finish`. No tag left is neutral.
+macro limited_antagonism_init():
+  opinion_sum = 0
+  opinion_count = 0
+  $force_assessment_init()
+
+macro limited_antagonism_into(_tag_):
+  opinion_sum += $opinion_factor(_tag_)
+  opinion_count += 1
+  $force_assessment_target_into(_tag_)
+
+macro limited_antagonism_finish(out_):
+  out_ = 1
+  if opinion_count > 0:
+    out_ = 1 - opinion_sum / opinion_count
+    $force_assessment_scale(out_)
+
+# Mean opinion in a tree that several countries take: the taker is left out.
+# `limited_antagonism_init` / `_finish` around the `into_other` lines.
+macro antagonism_into_other(_tag_):
+  if not tag(_tag_):
+    $limited_antagonism_into(_tag_)
+
+macro limited_cooperation_init():
+  opinion_sum = 0
+  opinion_count = 0
+
+macro cooperation_into_other(_tag_):
+  if not tag(_tag_):
+    opinion_sum += $opinion_factor(_tag_)
+    opinion_count += 1
+
+macro limited_cooperation_finish(out_):
+  out_ = 1
+  if opinion_count > 0:
+    out_ = 1 + opinion_sum / opinion_count
 
 # Dynamic state-owner focus force assessment (spec .scratch/force-assessment).
 # Computes the deduplicated Defensive coalition union across all unique
@@ -773,6 +917,14 @@ macro lapse_guarantee(_guarantor_, _guaranteed_, _cause_):
   sandbox_lapse_guarantee()
   $sandbox_log_release(honor_guarantee_lapsed, _cause_)
 
+# $release_pact and $lapse_guarantee leave the 6-month windows of an obligation
+# that no snapshot holds. A script that goes on to declare war without the
+# decision of _released_ forgets those too.
+macro forget_windows(_released_, _partner_):
+  sandbox_mark_side = _released_
+  sandbox_mark_other = _partner_
+  sandbox_forget_windows()
+
 # One side of a pact is released; the other stays bound unless released too.
 macro release_pact(_released_, _partner_, _cause_):
   sandbox_mark_side = _released_
@@ -780,6 +932,30 @@ macro release_pact(_released_, _partner_, _cause_):
   sandbox_mark_keeps_enders = 0
   sandbox_release_pact()
   $sandbox_log_release(honor_pact_released, _cause_)
+
+# Ends the pact of THIS with _partner_. Says nothing about Honor: the caller
+# releases whoever is not to be charged.
+macro sandbox_break_pact(_partner_):
+  diplomatic_relation:
+    country(_partner_)
+    relation(non_aggression_pact)
+    active(no)
+
+# The defy option of an arc ultimatum, in the aggressor's scope, before the war
+# goal: a pact with the defying target ends and the target is released. The
+# aggressor stays bound, and nobody is charged here.
+macro sandbox_end_pact_of_defier(_target_):
+  if has_non_aggression_pact_with(_target_):
+    $sandbox_break_pact(_target_)
+    $release_pact(_target_, THIS, arc_defy)
+
+# What every defy option calls. A defying overlord also answers for the declared
+# targets it covers (sandbox_record_covered_targets): their pacts end too and the
+# aggressor gets the same war goal on each.
+macro sandbox_end_pact_on_defy(_target_):
+  $sandbox_end_pact_of_defier(_target_)
+  sandbox_defier = _target_
+  sandbox_defy_covered()
 
 # A pact between two members of a group that one member may be dissolving: that
 # member carries sandbox_ends_pact_group and stays bound.
@@ -818,6 +994,39 @@ macro can_get_wargoal_on(_tag_):
   OR:
     not country_exists(_tag_)
     _tag_->can_PREV_get_wargoal_on_THIS()
+
+# The Honor bands of a friend, one OR branch per relation. Defined before
+# `wargoal_allowed_for`, which uses it: a macro is expanded top-down.
+macro wargoal_band_allowed_for(_attacker_):
+  AND:
+    is_ally_with(_attacker_)
+    _attacker_->is_treacherous_leader()
+  AND:
+    not is_ally_with(_attacker_)
+    is_guaranteed_by(_attacker_)
+    _attacker_->is_dishonorable_leader()
+  AND:
+    not is_ally_with(_attacker_)
+    not is_guaranteed_by(_attacker_)
+    has_non_aggression_pact_with(_attacker_)
+    _attacker_->is_honored_leader(no)
+
+# The one body of `can_PREV_get_wargoal_on_THIS` and
+# `sandbox_can_ROOT_get_wargoal_on_THIS`: THIS = target, _attacker_ = would-be
+# attacker. Required Honor band depends on the relation: NAP -> Inglorious or
+# worse, guarantee -> Dishonorable or worse, faction -> Treacherous.
+# Non-friends are always allowed, and so is the attacker's own hierarchy: its
+# subject, its overlord and a fellow subject (ticket
+# scenario-engine-regressions/85).
+macro wargoal_allowed_for(_attacker_):
+  # A country never blocks its own focus: land of its own puts it in a list
+  # of owners. An `if`, not one more OR branch, so no unmet line names it.
+  if not tag(_attacker_) and not sandbox_is_hierarchy_of_{_attacker_}():
+    OR:
+      # Declared scenario enemies never need a band (docs/gdd/Scenarios.md).
+      THIS in _attacker_.scenario_enemies[]
+      is_friend_of_{_attacker_}(no)
+      $wargoal_band_allowed_for(_attacker_)
 
 macro ai_high_tyranny_tilt():
   f = 1 + mtth:high_tyranny_factor
@@ -989,6 +1198,27 @@ macro sandbox_seed_rival(_tag_, _intensity_):
         rival_intensity = _intensity_
         set_rival()
 
+# The arc director's seeding (docs/gdd/Scenarios.md "Levers"). Same as
+# $sandbox_seed_rival, except that a living target of this arc is never evicted:
+# with both national slots taken, the weaker slot whose holder is not in
+# sandbox_arc_targets[] is freed. Two such holders leave _tag_ without a slot.
+# Defined after $sandbox_seed_rival, which it calls.
+macro sandbox_seed_arc_rival(_tag_, _intensity_):
+  if _tag_ in rivals[] or rivals[1] == 0 or rivals[2] == 0:
+    $sandbox_seed_rival(_tag_, _intensity_)
+  else:
+    rival_slot = 0
+    if not rivals[1] in sandbox_arc_targets[]:
+      rival_slot = 1
+    if not rivals[2] in sandbox_arc_targets[]:
+      lowest_val = rivalry[1]
+      if rival_slot == 0 or rivalry[2] < lowest_val:
+        rival_slot = 2
+    if rival_slot > 0:
+      sandbox_clear_kind = 7
+      clear_rival()
+      $sandbox_seed_rival(_tag_, _intensity_)
+
 # A target is dead for _agg_ when it is gone, its subject or in its faction.
 # The one definition: the derail arms below and the generated pool gate
 # (tools/build_scenario_catalog.py) both count with it, so a drawn arc cannot
@@ -1145,6 +1375,8 @@ macro sandbox_log_target_status(_agg_):
     $sandbox_log_sc(sc_target, civil_war)
   elif is_subject_of(_agg_):
     $sandbox_log_sc(sc_target, subject)
+  elif THIS in global.sandbox_covered_targets[]:
+    $sandbox_log_sc(sc_target, overlord_answers)
   elif is_in_faction_with(_agg_):
     $sandbox_log_sc(sc_target, in_faction)
   else:
@@ -1305,6 +1537,28 @@ macro sandbox_submit_drop_guarantees(_agg_):
             relation(guarantee)
             active(no)
 
+# The war goal left behind after a submit, or still there after the attempt
+# (ticket 118). THIS = the aggressor, sandbox_wargoal_target = the target;
+# _source_ is `submit` or `weekly`.
+macro sandbox_log_wargoal(_event_, _source_):
+  if is_sandbox_mode_on() and has_global_flag(sandbox_log_scenarios):
+    log("#sandbox [GetDateText] [THIS.GetTag] _event_ _source_ target=[?sandbox_wargoal_target.GetTag] sc=[?global.sandbox_scenario|.0] phase=[?global.sandbox_scenario_phase|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed]")
+
+# Takes back every war goal of the aggressor on sandbox_wargoal_target. A target
+# at war with the aggressor is left alone. Works from any scope.
+macro sandbox_take_back_wargoal(_source_):
+  if global.sandbox_aggressor != 0:
+    var:sandbox_wargoal_target:
+      var:global.sandbox_aggressor:
+        if has_wargoal_against(PREV) and not has_war_with(PREV):
+          remove_wargoal:
+            type(all)
+            target(PREV)
+          if has_wargoal_against(PREV):
+            $sandbox_log_wargoal(sc_wargoal_kept, _source_)
+          else:
+            $sandbox_log_wargoal(sc_wargoal_removed, _source_)
+
 # The ledger entry the director reads: the yielding target records itself so the
 # arc can tell a full yield from a partial one.
 #
@@ -1318,6 +1572,12 @@ macro sandbox_submit_record():
   if THIS not in global.sandbox_submitted_targets[]:
     global.&sandbox_submitted_targets[].add(THIS)
     $sandbox_log_sc(sc_submit, yielded)
+  # Before the check: a covered subject yields with its overlord, and the war
+  # goals go while the arc still lists who submitted. The subject's goes first:
+  # has_wargoal_against is also true for the overlord of its target.
+  sandbox_submit_covered()
+  sandbox_wargoal_target = THIS
+  $sandbox_take_back_wargoal(submit)
   sandbox_scenario_check_appeasement()
 
 # Every live declared target has yielded: the `Appeasement` condition. A target

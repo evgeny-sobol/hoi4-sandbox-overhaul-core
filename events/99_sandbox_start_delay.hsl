@@ -1,0 +1,17 @@
+# docs/gdd/Scenarios.md "Selection": the first scenario pick, an hour after the
+# start. The draw asks which focus tree each aggressor has loaded, and The Road
+# to 56 sets its tree flags and loads trees in on_startup effects that run after
+# the mod's. THIS = HAI.
+# The force assessment runs again here: the one at on_startup knew no live
+# aggressor yet.
+add_namespace(sandbox_scenario_start)
+
+
+country_event:
+  id(sandbox_scenario_start.1)
+  hidden(yes)
+  is_triggered_only(yes)
+  immediate:
+    sandbox_pick_scenario()
+    fa_log_balance = 0
+    sandbox_update_force_assessment()
