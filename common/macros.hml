@@ -430,16 +430,18 @@ macro ai_sandbox_modifier():
   is_sandbox_mode_on()
 
 # docs/gdd/Scenarios.md "Focus weights": scenario-specific x5 after Feud plus
-# Honor exemptions proved insufficient (s8/s9). Only the live aggressor.
+# Honor exemptions proved insufficient (s8/s9). Only the live aggressor: a
+# declared target keeps the weights of a free game, on its own arc's focuses too
+# (ticket 110).
 macro ai_scenario_focus_boost():
   factor(5)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
 
 # Variant-gated form: the boost holds only while the rolled target variant
 # matches. Shared focuses (in every variant's paths) keep the plain form.
 macro ai_scenario_focus_boost_variant(_variant_):
   factor(5)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
   global.sandbox_target_variant == _variant_
 
 # Completion-gated form (docs/gdd/Scenarios.md "Paths"): one line per focus in
@@ -452,7 +454,7 @@ macro ai_scenario_focus_gate_after(_focus_):
 # the ids in `suppress` (issue 33).
 macro ai_scenario_focus_suppress():
   factor(0)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
 
 # Arc-scoped forms (multi-arc aggressors, ADR-0014): the boost or suppress
 # holds only while the named arc is the live scenario, so two arcs sharing
@@ -460,18 +462,18 @@ macro ai_scenario_focus_suppress():
 # aggressors with more than one wired arc.
 macro ai_scenario_focus_boost_arc(_arc_):
   factor(5)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
   global.sandbox_scenario == _arc_
 
 macro ai_scenario_focus_boost_variant_arc(_arc_, _variant_):
   factor(5)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
   global.sandbox_scenario == _arc_
   global.sandbox_target_variant == _variant_
 
 macro ai_scenario_focus_suppress_arc(_arc_):
   factor(0)
-  is_live_scenario_aggressor()
+  is_live_scenario_driving_aggressor()
   global.sandbox_scenario == _arc_
 
 # Civil-war AI (docs/gdd/Civil Wars.md). The 0.25 and the cap's factor(0) MUST

@@ -457,10 +457,12 @@ Do **not** combine Tyranny factors with party-popularity factors on the same for
 
 `core/tools/build_scenario_catalog.py` splices scenario focus weights and telemetry into the aggressor `.include` files from `docs/scenarios/*.toml` (`docs/gdd/Scenarios.md`). Do not edit these blocks by hand; `.scratch/scripts/check_focus_splices.py` and `check_peak_coverage.py` guard them, and `build_scenario_catalog.py <mod> --check` fails when a splice is missing or when the focus graph is stale.
 
-- `$ai_scenario_focus_boost()` (x5 when `is_live_scenario_aggressor()`) on focuses shared across all target variants of the arc's boost closure. The closure is computed by `boost_set()`: the spec's key focuses plus their transitive prerequisite ancestors, with a mutually exclusive sibling dropped when exactly one side of the fork is a key focus.
+- `$ai_scenario_focus_boost()` (x5 when `is_live_scenario_driving_aggressor()`) on focuses shared across all target variants of the arc's boost closure. The closure is computed by `boost_set()`: the spec's key focuses plus their transitive prerequisite ancestors, with a mutually exclusive sibling dropped when exactly one side of the fork is a key focus.
 - `$ai_scenario_focus_boost_variant(N)` when a focus belongs only to specific target variants (and to no shared focus) - `N` is the numeric variant index, matching `global.sandbox_target_variant`.
-- `$ai_scenario_focus_gate_after(FOCUS_ID)` with `factor(5)` and `is_live_scenario_aggressor()` when a path entry declares `after = [...]`; one line per listed focus, so the boost waits for all of them.
-- `$ai_scenario_focus_suppress()` (`factor(0)` when `is_live_scenario_aggressor()`) on focuses listed in the spec's `suppress`.
+- `$ai_scenario_focus_gate_after(FOCUS_ID)` with `factor(5)` and `is_live_scenario_driving_aggressor()` when a path entry declares `after = [...]`; one line per listed focus, so the boost waits for all of them.
+- `$ai_scenario_focus_suppress()` (`factor(0)` when `is_live_scenario_driving_aggressor()`) on focuses listed in the spec's `suppress`.
 - `$sandbox_log_sc_focus(FOCUS_ID)` in `+completion_reward:` on every focus in the boost closure, gated internally on `is_scenario_actor()`.
+
+All these forms weigh for the live aggressor only. A declared target of the arc takes its focuses with the weights of a free game, those of an arc of its own included.
 
 The builder owns every form: it strips and re-inserts them on each run, so a rewire cannot ship a path with a stale or duplicated modifier.

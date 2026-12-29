@@ -509,7 +509,7 @@ def after_insert(after: tuple[str, ...], number: int = 0) -> str:
     lines = ["      +modifier:"]
     for fid in after:
         lines.append(f"        {GATE_MARKER}({fid})")
-    lines += ["        factor(5)", "        is_live_scenario_aggressor()"]
+    lines += ["        factor(5)", "        is_live_scenario_driving_aggressor()"]
     if number:
         lines.append(f"        global.sandbox_scenario == {number}")
     return "\n".join(lines) + "\n"
@@ -1236,11 +1236,13 @@ def required_inserts(gates: list[tuple[int, frozenset | None, tuple[str, ...]]])
     return out
 
 
+# The `after` splice also matches the trigger it was written with before ticket
+# 110, so a rebuild replaces it.
 CANONICAL_RE = re.compile(
     r"      \+modifier:\n(?:"
     r"        \$ai_scenario_focus_boost(?:_variant_arc|_arc|_variant)?\([^)\n]*\)"
     r"|"
-    r"(?:        \$ai_scenario_focus_gate_after\([^)\n]*\)\n)+        factor\(5\)\n        is_live_scenario_aggressor\(\)(?:\n        global\.sandbox_scenario == \d+)?"
+    r"(?:        \$ai_scenario_focus_gate_after\([^)\n]*\)\n)+        factor\(5\)\n        is_live_scenario_(?:driving_)?aggressor\(\)(?:\n        global\.sandbox_scenario == \d+)?"
     r")\n"
 )
 FOCUS_LOG_RE = re.compile(r"    \+completion_reward:\n      \$sandbox_log_sc_focus\([^)\n]*\)\n")

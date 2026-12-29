@@ -1504,7 +1504,7 @@ def test_after_gate_generates_gated_boost() -> None:
         "      +modifier:\n"
         "        $ai_scenario_focus_gate_after(GER_anschluss)\n"
         "        factor(5)\n"
-        "        is_live_scenario_aggressor()\n"
+        "        is_live_scenario_driving_aggressor()\n"
     )
     assert gate in text
     assert "      +modifier:\n        $ai_scenario_focus_boost()\n" in text
@@ -2623,13 +2623,55 @@ def live_triggers(country: set[str]) -> set[str]:
             if all(stmt in country for stmt, _ in hsl_block(source(TRIGGERS), f"{name}:"))}
 
 
-def test_capitulation_hook_counts_only_the_driving_aggressor() -> None:
-    body = hsl_block(source(ENGINE), "sandbox_scenario_note_capitulation():")
-    live = {"is_sandbox_mode_on()", "global.sandbox_scenario > 0", "global.sandbox_scenario_phase < 3"}
+def live_countries() -> tuple[set[str], set[str]]:
+    """The facts of the aggressor and of a declared target of a live arc."""
+    live = {"is_sandbox_mode_on()", "global.sandbox_scenario > 0", "global.sandbox_scenario_phase < 3",
+            "global.sandbox_aggressor != 0"}
     # scenario_enemies[] is filled on both sides
     enemy = live | {"any_other_country:"}
-    aggressor = enemy | {"global.sandbox_aggressor != 0", "tag(var:global.sandbox_aggressor)"}
-    target = enemy | {"global.sandbox_aggressor != 0"}
+    return enemy | {"tag(var:global.sandbox_aggressor)"}, set(enemy)
+
+
+FOCUS_WEIGHT_MACROS = (("ai_scenario_focus_boost", ()), ("ai_scenario_focus_boost_variant", ("0",)),
+                       ("ai_scenario_focus_boost_arc", ("1",)), ("ai_scenario_focus_boost_variant_arc", ("1", "0")),
+                       ("ai_scenario_focus_suppress", ()), ("ai_scenario_focus_suppress_arc", ("1",)))
+
+
+def live_conditions(lines: list[str]) -> set[str]:
+    return {line for line in lines if line.startswith("is_live_scenario_")}
+
+
+def test_target_with_an_arc_of_its_own_gets_no_scenario_weights() -> None:
+    aggressor, target = live_countries()
+    # a target passes the wide trigger, whatever arc it drives itself
+    assert "is_live_scenario_aggressor()" in live_triggers(target)
+    forms = {name: live_conditions([stmt for stmt, _ in hsl_macro(source(MACROS), name, args)])
+             for name, args in FOCUS_WEIGHT_MACROS}
+    mod = make_mod({"axis_expansion.toml": AFTER_SPEC}, graph=AFTER_GRAPH, include=AFTER_INCLUDE)
+    assert run(mod).returncode == 0
+    text = (mod / "common" / "national_focus" / "germany.include").read_text(encoding="utf-8")
+    forms["after"] = live_conditions([line.strip() for line in text.splitlines()])
+    for name, conditions in forms.items():
+        assert conditions and conditions <= live_triggers(aggressor), (name, conditions)
+        assert not conditions <= live_triggers(target), (name, conditions)
+
+
+def test_rebuild_replaces_the_after_splice_of_the_old_trigger() -> None:
+    mod = make_mod({"axis_expansion.toml": AFTER_SPEC}, graph=AFTER_GRAPH, include=AFTER_INCLUDE)
+    assert run(mod).returncode == 0
+    path = mod / "common" / "national_focus" / "germany.include"
+    text = path.read_text(encoding="utf-8")
+    old = text.replace("is_live_scenario_driving_aggressor()", "is_live_scenario_aggressor()")
+    assert old != text
+    path.write_text(old, encoding="utf-8")
+    assert run(mod, "--check").returncode != 0
+    assert run(mod).returncode == 0
+    assert path.read_text(encoding="utf-8") == text
+
+
+def test_capitulation_hook_counts_only_the_driving_aggressor() -> None:
+    body = hsl_block(source(ENGINE), "sandbox_scenario_note_capitulation():")
+    aggressor, target = live_countries()
     for name, country, war, recorded in (("aggressor", aggressor, set(), 1),
                                          ("target", target, set(), 0),
                                          ("bystander", set(), set(), 0),
