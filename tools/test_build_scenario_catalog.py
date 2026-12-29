@@ -2731,6 +2731,56 @@ def test_no_pact_blocks_on_both_sides_of_a_live_arc() -> None:
         assert block.endswith(refuse.format(other)), block
 
 
+def test_needed_focuses_follow_the_tree() -> None:
+    b = _builder()
+    tree = {"root": ([], [], []),
+            "oil_a": ([["root"]], ["oil_b"], []), "oil_b": ([["root"]], ["oil_a"], []),
+            "narrow": ([["oil_a", "oil_b"]], [], []),
+            "extra": ([["root"]], [], []),
+            # any way to open `narrow` opens this group too, so `extra` is not needed
+            "goal": ([["narrow"], ["extra", "oil_a", "oil_b"]], [], []),
+            "wrong": ([["root"]], ["path"], []), "path": ([["root"]], ["wrong"], []),
+            "behind_wrong": ([["wrong"]], [], []),
+            "end": ([["goal"], ["path"], ["behind_wrong", "narrow"]], [], [])}
+    assert b.needed_focuses(tree, ["path", "goal", "end"]) == {
+        "root", "oil_a", "oil_b", "narrow", "path", "goal", "end"}
+    # a suppressed alternative is no way through
+    assert "oil_b" not in b.needed_focuses(tree, ["path", "goal", "end"], {"oil_b"})
+
+
+def test_factors_drop_only_while_the_arc_is_driven() -> None:
+    b = _builder()
+    text = ("  focus[id = GER_x]:\n    ai_will_do:\n      modifier:\n        $crossroad_modifier(2)\n"
+            "      modifier:\n        $ai_mic_modifier()\n        sandbox_sau_drives_arabian_arc(no)\n"
+            "      modifier:\n        $ai_war_support_modifier()\n"
+            "  focus[id = GER_y]:\n    ai_will_do:\n      modifier:\n        $ai_mic_modifier()\n"
+            "        $unless_drives_arc(3)\n")
+    got = b.converge_factor_conditions(text, {"GER_x": [(1, None), (2, frozenset({1}))]})
+    lines = "        $unless_drives_arc(1)\n        $unless_drives_arc_variant(2, 1)\n"
+    assert got.count(lines) == 2, got
+    assert "$crossroad_modifier(2)\n" + lines in got, got
+    assert "sandbox_sau_drives_arabian_arc" not in got and "unless_drives_arc(3)" not in got, got
+    assert "$ai_war_support_modifier()\n  focus" in got, got
+    assert b.converge_factor_conditions(got, {"GER_x": [(1, None), (2, frozenset({1}))]}) == got
+
+
+def test_path_factor_without_the_condition_fails_check() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC},
+                   include=INCLUDE.replace("        $ai_sandbox_modifier()\n",
+                                           "        $ai_sandbox_modifier()\n      +modifier:\n"
+                                           "        $crossroad_modifier(2)\n"))
+    r = run(mod)
+    assert r.returncode == 0, r.stdout + r.stderr
+    path = mod / "common" / "national_focus" / "germany.include"
+    text = path.read_text(encoding="utf-8")
+    assert text.count("$crossroad_modifier(2)\n        $unless_drives_arc(1)\n") == 3, text
+    assert run(mod, "--check").returncode == 0
+    path.write_text(text.replace("        $unless_drives_arc(1)\n", "", 1), encoding="utf-8")
+    r = run(mod, "--check")
+    assert r.returncode != 0
+    assert "crossroad or MIC factor" in r.stdout + r.stderr, r.stdout
+
+
 def test_arc_is_not_drawn_under_another_tree() -> None:
     mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
     tree = mod / "common" / "national_focus" / "germany.txt"

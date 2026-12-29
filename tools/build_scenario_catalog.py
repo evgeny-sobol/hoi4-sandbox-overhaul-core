@@ -2310,6 +2310,109 @@ def expected_boosts(mod_dir: Path, specs: list[tuple[str, dict]]) -> tuple[dict[
     return out, errors
 
 
+def needed_focuses(tree: Tree, keys: list[str], closed: set[str] = frozenset()) -> set[str]:
+    """Focuses a path cannot be walked without, read from the compiled tree.
+
+    The path focuses and their single prerequisites are needed. An OR group
+    that they do not meet needs every alternative that can still be taken
+    next to them, unless a narrower needed group meets it anyway. A focus in
+    `closed` (suppressed for the arc) is no alternative.
+    """
+    def groups(focus: str) -> list[list[str]]:
+        return tree.get(focus, ([], [], []))[0]
+
+    def singles(seeds: list[str]) -> set[str]:
+        found, todo = set(seeds), list(seeds)
+        while todo:
+            for group in groups(todo.pop()):
+                if len(group) == 1 and group[0] not in found:
+                    found.add(group[0])
+                    todo.append(group[0])
+        return found
+
+    hard = singles(keys)
+
+    def requires(focus: str, other: str, seen: set[str]) -> bool:
+        if focus in seen:
+            return False
+        seen.add(focus)
+        return any(len(g) == 1 and (g[0] == other or requires(g[0], other, seen)) for g in groups(focus))
+
+    def feasible(focus: str, seen: frozenset) -> bool:
+        if focus in seen or focus in closed or set(tree.get(focus, ([], [], []))[1]) & hard:
+            return False
+        return all(any(m in hard or feasible(m, seen | {focus}) for m in g) for g in groups(focus))
+
+    need, todo = set(hard), sorted(hard)
+    while todo:
+        focus = todo.pop()
+        for group in groups(focus):
+            if len(group) == 1:
+                alternatives = group
+            elif any(m in hard and not requires(m, focus, set()) for m in group):
+                continue
+            elif any(set(narrow) < set(group) and not requires(other, focus, set())
+                     for other in hard for narrow in groups(other) if len(narrow) > 1):
+                continue
+            else:
+                alternatives = [m for m in group if m in hard or feasible(m, frozenset())]
+            for m in alternatives:
+                if m not in need:
+                    need.add(m)
+                    todo.append(m)
+    return need
+
+
+def expected_unfactored(specs: list[tuple[str, dict]], trees: dict[str, Tree]) -> dict[str, dict[str, list[tuple[int, frozenset | None]]]]:
+    """Aggressor -> focus -> [(arc number, variant ids or None for all)].
+
+    While the aggressor drives that arc, a needed focus loses the crossroad and
+    the MIC factor (ticket 111).
+    """
+    suppressed = expected_suppress(specs)
+    out: dict[str, dict[str, list[tuple[int, frozenset | None]]]] = {}
+    for _, data in specs:
+        agg = data.get("aggressor")
+        if not is_wired(data) or agg not in trees:
+            continue
+        closed = {fid for fid, arcs in suppressed.get(agg, {}).items() if {0, data["number"]} & set(arcs)}
+        uses: dict[str, set[str]] = {}
+        for variants, focuses, _after in path_entries(data):
+            for fid in needed_focuses(trees[agg], focuses, closed):
+                uses.setdefault(fid, set()).update(variants)
+        for fid, vs in uses.items():
+            only = None if vs >= set(variant_keys(data)) else frozenset(vidx(data, v) for v in vs)
+            out.setdefault(agg, {}).setdefault(fid, []).append((data["number"], only))
+    for merged in out.values():
+        for entries in merged.values():
+            entries.sort(key=lambda e: e[0])
+    return out
+
+
+FACTOR_RE = re.compile(
+    r"^([ \t]+)(\$(?:crossroad_modifier\(\d+\)|ai_mic_modifier\(\))\n)"
+    r"(?:\1(?:\$unless_drives_arc(?:_variant)?\([^)\n]*\)|sandbox_sau_drives_arabian_arc\(no\))\n)*",
+    re.M)
+
+
+def converge_factor_conditions(text: str, wanted: dict[str, list[tuple[int, frozenset | None]]]) -> str:
+    """Give each crossroad and MIC factor of a focus exactly its arc conditions."""
+    head = split_include_blocks(text)
+    if not head:
+        return text
+    out = [text[:head[0][1]]]
+    for fid, start, end in head:
+        lines = []
+        for number, variants in wanted.get(fid, []):
+            if variants is None:
+                lines.append(f"$unless_drives_arc({number})")
+            else:
+                lines.extend(f"$unless_drives_arc_variant({number}, {v})" for v in sorted(variants))
+        out.append(FACTOR_RE.sub(
+            lambda m: m[1] + m[2] + "".join(f"{m[1]}{line}\n" for line in lines), text[start:end]))
+    return "".join(out)
+
+
 def expected_suppress(specs: list[tuple[str, dict]]) -> dict[str, dict[str, list[int]]]:
     """Aggressor -> focus id -> owning arc numbers whose AI pick it closes
     (issue 33). Number 0 is the legacy unscoped form for single-arc
@@ -2483,6 +2586,7 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     errors.extend(cov_errs)
     if errors:
         return count, errors
+    unfactored = expected_unfactored(specs, trees)
     changed = 0
     for agg in sorted(set(expected) | set(suppressed) | spec_aggressors(specs)):
         inc = include_path_for(mod_dir, agg, stems.get(agg))
@@ -2492,6 +2596,10 @@ def build_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
         added, removed, serrs = apply_splice_file(inc, expected.get(agg, {}), suppressed.get(agg, {}))
         errors.extend(serrs)
         changed += added + removed
+        before = inc.read_text(encoding="utf-8")
+        after = converge_factor_conditions(before, unfactored.get(agg, {}))
+        if after != before:
+            inc.write_text(after, encoding="utf-8")
     return count, errors
 
 
@@ -2578,6 +2686,7 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
     errors.extend(offer_errors(mod_dir, specs))
     errors.extend(release_hook_errors(mod_dir, specs))
     errors.extend(skip_trigger_errors(mod_dir, specs))
+    unfactored = expected_unfactored(specs, trees)
     for agg in sorted(set(expected) | set(suppressed) | spec_aggressors(specs)):
         inc = include_path_for(mod_dir, agg, stems.get(agg))
         if not inc.is_file():
@@ -2585,6 +2694,9 @@ def check_mod(mod_dir: Path, vanilla_root: Path | None) -> tuple[int, list[str]]
             continue
         missing, unexpected, serrs = check_splice_file(inc, expected.get(agg, {}), suppressed.get(agg, {}))
         errors.extend(serrs)
+        text = inc.read_text(encoding="utf-8")
+        if converge_factor_conditions(text, unfactored.get(agg, {})) != text:
+            errors.append(f"{inc.name}: a crossroad or MIC factor lacks or has a stale arc condition; run build")
         for fid in sorted(missing):
             errors.append(f"{inc.name}: missing boost on {fid!r}; run build")
         for fid in sorted(unexpected):

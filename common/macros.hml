@@ -471,6 +471,22 @@ macro ai_scenario_focus_boost_variant_arc(_arc_, _variant_):
   global.sandbox_scenario == _arc_
   global.sandbox_target_variant == _variant_
 
+# A needed focus of an arc keeps its full weight while its country drives that
+# arc: the crossroad or MIC factor above this line does not apply. The builder
+# writes these lines.
+macro unless_drives_arc(_arc_):
+  NOT:
+    AND:
+      is_live_scenario_driving_aggressor()
+      global.sandbox_scenario == _arc_
+
+macro unless_drives_arc_variant(_arc_, _variant_):
+  NOT:
+    AND:
+      is_live_scenario_driving_aggressor()
+      global.sandbox_scenario == _arc_
+      global.sandbox_target_variant == _variant_
+
 macro ai_scenario_focus_suppress_arc(_arc_):
   factor(0)
   is_live_scenario_driving_aggressor()
