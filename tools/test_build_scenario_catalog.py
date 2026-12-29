@@ -2703,6 +2703,34 @@ def test_war_goal_hold_block_per_aggressor() -> None:
     assert "no war-goal hold block for aggressor GER" in r.stdout + r.stderr
 
 
+def test_no_pact_blocks_on_both_sides_of_a_live_arc() -> None:
+    mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
+    assert run(mod).returncode == 0
+    path = mod / "common" / "ai_strategy" / "99_sandbox_scenario_restraint_gen.hsl"
+    text = path.read_text(encoding="utf-8")
+    targets = re.findall(r"^sandbox_no_pact_([A-Z0-9]{3}):$", text, re.M)
+    assert targets and targets == re.findall(r"^sandbox_restraint_([A-Z0-9]{3}):$", text, re.M), text
+    refuse = ("  ai_strategy:\n    type(diplo_action_desire)\n    id({0})\n"
+              "    target(non_aggression_pact)\n    value(-5000)\n"
+              "  ai_strategy:\n    type(diplo_action_acceptance)\n    id({0})\n"
+              "    target(non_aggression_pact)\n    value(-5000)\n")
+    for name, other, lines in (
+            (f"sandbox_no_pact_{targets[0]}", targets[0],
+             ("    is_live_scenario_driving_aggressor()\n",
+              f"    {targets[0]} in global.sandbox_targets[]\n",
+              f"    not has_non_aggression_pact_with({targets[0]})\n")),
+            ("sandbox_no_pact_with_GER", "GER",
+             ("    GER->is_live_scenario_driving_aggressor()\n",
+              "    THIS in global.sandbox_targets[]\n",
+              "    not has_non_aggression_pact_with(GER)\n"))):
+        block = text[text.index(name + ":\n"):].split("\n\n")[0] + "\n"
+        assert "reversed()" not in block, block
+        assert "  abort_when_not_enabled()\n" in block, block
+        for line in lines:
+            assert line in block, block
+        assert block.endswith(refuse.format(other)), block
+
+
 def test_arc_is_not_drawn_under_another_tree() -> None:
     mod = make_mod({"axis_expansion.toml": GOOD_SPEC})
     tree = mod / "common" / "national_focus" / "germany.txt"

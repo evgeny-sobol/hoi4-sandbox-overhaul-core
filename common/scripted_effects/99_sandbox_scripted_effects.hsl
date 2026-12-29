@@ -457,6 +457,20 @@ sandbox_log_tyranny_band_if_changed():
       $sandbox_log_tyranny(tyranny_band_despotic)
 
 
+# Telemetry only: the aggressor of a live arc has a pact with a declared target
+# that last week's snapshot does not hold.
+sandbox_log_arc_pacts():
+  if is_live_scenario_driving_aggressor():
+    for v, _ in &na_pacts[]:
+      if v in global.sandbox_targets[] and v not in &prev_na_pacts[]:
+        sandbox_log_old = honor
+        sandbox_log_new = honor
+        sandbox_log_delta = 0
+        sandbox_log_other = v
+        sandbox_log_slot = -1
+        $sandbox_log_honor(honor_arc_pact_signed)
+
+
 # Persistent snapshots: last week in prev_* , this week rebuilt in guaranting / na_pacts.
 # A guarantee that is gone is charged -10 at once. The diff cannot tell who
 # ended it, so a script that ends one without the guarantor's decision releases
@@ -864,6 +878,7 @@ update_honor_gain_monthly_factor():
       allies += 1
 
   apply_honor_for_dropped_obligations()
+  sandbox_log_arc_pacts()
 
   &prev_guaranting[].clear()
   for v, _ in &guaranting[]:
