@@ -306,3 +306,19 @@ defined_text:
     localization_key(LocKey_statecraft_crisis_aggressor)
   text:
     localization_key(LocKey_empty)
+
+# The closing line of an ultimatum whose recipient also answers for subjects
+# (ticket 117). The names are set by sandbox_record_covered_targets(); an arc has
+# at most three targets, so there are at most two of them.
+defined_text:
+  name(GetSandboxBoundSubjects)
+  text:
+    trigger:
+      sandbox_bound_count == 1
+    localization_key(sandbox_ultimatum_binds_one)
+  text:
+    trigger:
+      sandbox_bound_count == 2
+    localization_key(sandbox_ultimatum_binds_two)
+  text:
+    localization_key(LocKey_empty)

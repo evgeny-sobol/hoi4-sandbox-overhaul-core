@@ -122,6 +122,8 @@ sandbox_clear_force_assessment_restraint():
 # joiner who signed up for the arc that just ended.
 sandbox_clear_arc_ledgers():
   global.&sandbox_submitted_targets[].clear()
+  global.&sandbox_covered_targets[].clear()
+  global.&sandbox_covered_by[].clear()
   global.&sandbox_joiners[].clear()
   sandbox_clear_force_assessment_restraint()
 
@@ -137,6 +139,70 @@ sandbox_clear_arc_ledgers():
 # weight depend on which target answered first.
 sandbox_scenario_stamp_submit_threshold():
   global.&sandbox_submit_cut = THIS.num_divisions * 0.25
+  sandbox_record_covered_targets()
+
+# Docs/gdd/Scenarios.md "Overlords and subjects" (ticket 116): a declared target
+# that is a subject of another declared target gets no ultimatum, its overlord
+# answers for both. Recorded at the peak, in the aggressor's scope, before the
+# first ultimatum, so an answer stands for those who were not asked. A chain goes
+# to its top declared target; a top that is at war with the aggressor is not
+# asked and covers nobody.
+sandbox_record_covered_targets():
+  global.&sandbox_covered_targets[].clear()
+  global.&sandbox_covered_by[].clear()
+  # The names the ultimatum text reads (GetSandboxBoundSubjects).
+  for v, _ in global.sandbox_targets[]:
+    sandbox_head = v
+    var:sandbox_head:
+      &sandbox_bound_count = 0
+  for v, _ in global.sandbox_targets[]:
+    sandbox_head = v
+    for step in range(3):
+      sandbox_up = 0
+      for w, _ in global.sandbox_targets[]:
+        sandbox_coverer = w
+        var:sandbox_coverer:
+          var:sandbox_head:
+            if is_subject_of(PREV):
+              sandbox_up = sandbox_coverer
+      if sandbox_up != 0:
+        sandbox_head = sandbox_up
+    if sandbox_head != v:
+      sandbox_covered = v
+      var:sandbox_head:
+        if not has_war_with(PREV):
+          global.&sandbox_covered_targets[].add(sandbox_covered)
+          global.&sandbox_covered_by[].add(sandbox_head)
+          &sandbox_bound_count += 1
+          if sandbox_bound_count == 1:
+            &sandbox_bound_1 = sandbox_covered
+          else:
+            &sandbox_bound_2 = sandbox_covered
+
+# From sandbox_submit_record(), in the scope of the target that yields.
+sandbox_submit_covered():
+  sandbox_overlord = THIS
+  for v, idx in global.sandbox_covered_targets[]:
+    if global.sandbox_covered_by[idx] == sandbox_overlord:
+      sandbox_covered = v
+      var:sandbox_covered:
+        if THIS not in global.sandbox_submitted_targets[]:
+          global.&sandbox_submitted_targets[].add(THIS)
+          $sandbox_log_sc(sc_submit, yielded_by_overlord)
+      sandbox_wargoal_target = sandbox_covered
+      $sandbox_take_back_wargoal(submit)
+
+# From $sandbox_end_pact_on_defy, in the aggressor's scope.
+sandbox_defy_covered():
+  for v, idx in global.sandbox_covered_targets[]:
+    if global.sandbox_covered_by[idx] == sandbox_defier:
+      sandbox_covered = v
+      var:sandbox_covered:
+        if exists() and not has_war_with(PREV) and not is_subject_of(PREV):
+          # PREV in this scope is the covered country.
+          var:global.sandbox_aggressor:
+            $sandbox_end_pact_of_defier(PREV)
+            $create_wargoal(PREV, topple_government)
 
 # The upkeep of the host country (sandbox_is_host). When the host changes, the
 # new one's pulse may fall days after the old one's, so it stays idle until a

@@ -944,10 +944,18 @@ macro sandbox_break_pact(_partner_):
 # The defy option of an arc ultimatum, in the aggressor's scope, before the war
 # goal: a pact with the defying target ends and the target is released. The
 # aggressor stays bound, and nobody is charged here.
-macro sandbox_end_pact_on_defy(_target_):
+macro sandbox_end_pact_of_defier(_target_):
   if has_non_aggression_pact_with(_target_):
     $sandbox_break_pact(_target_)
     $release_pact(_target_, THIS, arc_defy)
+
+# What every defy option calls. A defying overlord also answers for the declared
+# targets it covers (sandbox_record_covered_targets): their pacts end too and the
+# aggressor gets the same war goal on each.
+macro sandbox_end_pact_on_defy(_target_):
+  $sandbox_end_pact_of_defier(_target_)
+  sandbox_defier = _target_
+  sandbox_defy_covered()
 
 # A pact between two members of a group that one member may be dissolving: that
 # member carries sandbox_ends_pact_group and stays bound.
@@ -1367,6 +1375,8 @@ macro sandbox_log_target_status(_agg_):
     $sandbox_log_sc(sc_target, civil_war)
   elif is_subject_of(_agg_):
     $sandbox_log_sc(sc_target, subject)
+  elif THIS in global.sandbox_covered_targets[]:
+    $sandbox_log_sc(sc_target, overlord_answers)
   elif is_in_faction_with(_agg_):
     $sandbox_log_sc(sc_target, in_faction)
   else:
@@ -1527,6 +1537,28 @@ macro sandbox_submit_drop_guarantees(_agg_):
             relation(guarantee)
             active(no)
 
+# The war goal left behind after a submit, or still there after the attempt
+# (ticket 118). THIS = the aggressor, sandbox_wargoal_target = the target;
+# _source_ is `submit` or `weekly`.
+macro sandbox_log_wargoal(_event_, _source_):
+  if is_sandbox_mode_on() and has_global_flag(sandbox_log_scenarios):
+    log("#sandbox [GetDateText] [THIS.GetTag] _event_ _source_ target=[?sandbox_wargoal_target.GetTag] sc=[?global.sandbox_scenario|.0] phase=[?global.sandbox_scenario_phase|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed]")
+
+# Takes back every war goal of the aggressor on sandbox_wargoal_target. A target
+# at war with the aggressor is left alone. Works from any scope.
+macro sandbox_take_back_wargoal(_source_):
+  if global.sandbox_aggressor != 0:
+    var:sandbox_wargoal_target:
+      var:global.sandbox_aggressor:
+        if has_wargoal_against(PREV) and not has_war_with(PREV):
+          remove_wargoal:
+            type(all)
+            target(PREV)
+          if has_wargoal_against(PREV):
+            $sandbox_log_wargoal(sc_wargoal_kept, _source_)
+          else:
+            $sandbox_log_wargoal(sc_wargoal_removed, _source_)
+
 # The ledger entry the director reads: the yielding target records itself so the
 # arc can tell a full yield from a partial one.
 #
@@ -1540,6 +1572,11 @@ macro sandbox_submit_record():
   if THIS not in global.sandbox_submitted_targets[]:
     global.&sandbox_submitted_targets[].add(THIS)
     $sandbox_log_sc(sc_submit, yielded)
+  # Before the check: a covered subject yields with its overlord, and the war
+  # goals go while the arc still lists who submitted.
+  sandbox_wargoal_target = THIS
+  $sandbox_take_back_wargoal(submit)
+  sandbox_submit_covered()
   sandbox_scenario_check_appeasement()
 
 # Every live declared target has yielded: the `Appeasement` condition. A target

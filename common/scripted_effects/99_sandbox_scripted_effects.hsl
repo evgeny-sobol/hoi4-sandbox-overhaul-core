@@ -458,6 +458,16 @@ sandbox_log_tyranny_band_if_changed():
       $sandbox_log_tyranny(tyranny_band_despotic)
 
 
+# A war goal the AI aggressor of a live arc gets on a submitted target after the
+# submit, for example from a path focus, is taken back (ticket 118). A human
+# aggressor keeps it.
+sandbox_take_back_arc_wargoals():
+  if is_live_scenario_driving_aggressor() and is_ai(yes):
+    for v, _ in global.sandbox_submitted_targets[]:
+      sandbox_wargoal_target = v
+      $sandbox_take_back_wargoal(weekly)
+
+
 # The pacts the aggressor holds with a declared target when the arc is picked.
 # From sandbox_pick_scenario() and the repick, after sandbox_seed_actors().
 sandbox_record_arc_pacts():
@@ -928,6 +938,7 @@ update_honor_gain_monthly_factor():
 
   apply_honor_for_dropped_obligations()
   sandbox_end_arc_pacts()
+  sandbox_take_back_arc_wargoals()
 
   &prev_guaranting[].clear()
   for v, _ in &guaranting[]:
