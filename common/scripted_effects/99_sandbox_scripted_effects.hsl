@@ -79,8 +79,8 @@ initialize_new_country_leader():
     remove_tyranny_leader_traits()
 
   set_tyranny_range_from_government()
-  &tyranny = randi(min_tyranny, max_tyranny)
-  &tyranny = clamp(tyranny, -100, 100)
+  $sandbox_randi(tyranny_roll, min_tyranny, max_tyranny, global.sandbox_seed_roll)
+  &tyranny = clamp(tyranny_roll, -100, 100)
   &prev_tyranny = 999
   # A human starts the campaign at 0 (Inglorious, no modifiers). The opening
   # roll is the AI's disposition only; a tag the player takes over later keeps
@@ -88,7 +88,8 @@ initialize_new_country_leader():
   if is_ai(no):
     &honor = 0
   else:
-    &honor = randi(-100, 100)
+    $sandbox_randi(honor_roll, -100, 100, global.sandbox_seed_roll)
+    &honor = honor_roll
   &prev_honor = 999
   # The parent is the static country of this country's original tag. Inside
   # PREV (this country), PREV is the candidate; THIS would be this country
@@ -165,7 +166,7 @@ select_major_rival():
     sum = 0
     for v, _ in scores[]:
       sum += v
-    dice = randi(0, sum)
+    $sandbox_randi(dice, 0, sum, global.sandbox_seed_roll)
 
     weights[].resize(candidates[].size())
     for v, idx in scores[]:
@@ -188,7 +189,7 @@ select_minor_rival():
     sum = 0
     for v, _ in scores[]:
       sum += v
-    dice = randi(0, sum)
+    $sandbox_randi(dice, 0, sum, global.sandbox_seed_roll)
 
     weights[].resize(candidates[].size())
     for v, idx in scores[]:
@@ -240,7 +241,7 @@ shuffle_political_party_popularities():
   # Shuffle the remaining ideologies with Fisher-Yates
   last = copy[].size() - 1
   for i in range(last, 0, -1):
-    j = randi(0, i)
+    $sandbox_randi(j, 0, i, global.sandbox_seed_roll)
     temp = copy[i]
     copy[i] = copy[j]
     copy[j] = temp
@@ -259,7 +260,7 @@ shuffle_political_party_popularities():
 
     rand_min = 15 - i * 5 # 15, 10, 5
     rand_max = 24 - i * 5 # 24, 19, 14
-    rand_pop = randi(rand_min, rand_max)
+    $sandbox_randi(rand_pop, rand_min, rand_max, global.sandbox_seed_roll)
 
     $set_political_party(var:party, rand_pop)
     budget -= rand_pop
@@ -1139,7 +1140,7 @@ inherit_honor_on_ruling_party_change():
   if is_ai(no):
     &honor = 0.5 * old
   else:
-    offset = randi(0, 100)
+    $sandbox_randi(offset, 0, 100, global.sandbox_seed_roll)
     offset -= 50
     &honor = clamp(0.5 * old + offset, -100, 100)
   sandbox_log_old = old
@@ -1156,9 +1157,7 @@ inherit_honor_on_ruling_party_change():
 inherit_tyranny_on_ruling_party_change():
   set_tyranny_range_from_government()
   old = tyranny
-  span = max_tyranny - min_tyranny
-  roll = randi(0, span)
-  roll += min_tyranny
+  $sandbox_randi(roll, min_tyranny, max_tyranny, global.sandbox_seed_roll)
   half_old = 0.5 * old
   half_new = 0.5 * roll
   &prev_tyranny = 999
@@ -1179,7 +1178,8 @@ reset_honor_for_new_ruler():
   if is_ai(no):
     &honor = 0
   else:
-    &honor = randi(-100, 100)
+    $sandbox_randi(honor_roll, -100, 100, global.sandbox_seed_roll)
+    &honor = honor_roll
   sandbox_log_new = honor
   sandbox_log_delta = honor - sandbox_log_old
   sandbox_log_slot = -1
@@ -1406,10 +1406,19 @@ sandbox_honor_expire_exit():
   $sandbox_log_leave_skip(honor_leave_skip_expired)
 
 
+# Drawn once, in on_startup and outside any event, where the engine's numbers
+# differ from game to game (ticket 114; sandbox_randi adds them to the rolls).
+sandbox_draw_seeds():
+  global.&sandbox_seed_arc = randi(0, 99999)
+  global.&sandbox_seed_variant = randi(0, 99999)
+  global.&sandbox_seed_roll = randi(0, 99999)
+
+
 # Roll the cooldown that holds the slot after a capped civil war ends
 # (docs/gdd/Civil Wars.md "Cooldown"). Global: one slot, one cooldown.
 sandbox_civil_war_roll_cooldown():
-  global.&sandbox_civil_war_cooldown = randi(0, 12)
+  $sandbox_randi(cooldown_roll, 0, 12, global.sandbox_seed_roll)
+  global.&sandbox_civil_war_cooldown = cooldown_roll
 
 
 # Decrement the cooldown once a month (docs/gdd/Civil Wars.md "Cooldown").
@@ -1927,8 +1936,8 @@ reset_tyranny_for_new_ruler():
   set_tyranny_range_from_government()
   sandbox_log_old = tyranny
   &prev_tyranny = 999
-  &tyranny = randi(min_tyranny, max_tyranny)
-  &tyranny = clamp(tyranny, -100, 100)
+  $sandbox_randi(tyranny_roll, min_tyranny, max_tyranny, global.sandbox_seed_roll)
+  &tyranny = clamp(tyranny_roll, -100, 100)
   sandbox_log_new = tyranny
   sandbox_log_delta = tyranny - sandbox_log_old
   sandbox_log_slot = -1
@@ -2216,15 +2225,15 @@ update_rivalry_monthly():
 
 fill_rival_vacancies():
   if rivals[0] == 0:
-    roll = randi(1, 6)
+    $sandbox_randi(roll, 1, 6, global.sandbox_seed_roll)
     if roll == 1:
       select_major_rival()
   if rivals[1] == 0:
-    roll = randi(1, 6)
+    $sandbox_randi(roll, 1, 6, global.sandbox_seed_roll)
     if roll == 1:
       select_minor_rival()
   if rivals[2] == 0:
-    roll = randi(1, 6)
+    $sandbox_randi(roll, 1, 6, global.sandbox_seed_roll)
     if roll == 1:
       select_minor_rival()
 

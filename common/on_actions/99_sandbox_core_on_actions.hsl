@@ -37,6 +37,9 @@ on_actions:
         HAI->$set_global_flag(sandbox_log_rival_terms, 1)
         HAI:
           log("#sandbox [GetDateText] [THIS.GetTag] sandbox_start historical=0")
+        # Before the first roll of the mod.
+        HAI:
+          sandbox_draw_seeds()
         for every_country():
           initialize_country_for_sandbox_mode()
         # First cooldown roll (docs/gdd/Civil Wars.md "Cooldown"): the slot may

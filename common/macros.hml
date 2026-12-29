@@ -630,10 +630,33 @@ macro sandbox_log_sc(_event_, _id_):
   if is_sandbox_mode_on() and has_global_flag(sandbox_log_scenarios):
     log("#sandbox [GetDateText] [THIS.GetTag] _event_ _id_ sc=[?global.sandbox_scenario|.0] phase=[?global.sandbox_scenario_phase|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed] home=[?tyranny_home|.1]")
 
-# Ticket 114 diagnostic: the raw random numbers of the variant roll, in order.
+# A uniform integer in [low, high] into the temp out_var (ticket 114). The
+# engine gives an event the same random numbers in every game, so each roll is
+# moved by a seed drawn once at the start of the game (sandbox_draw_seeds).
+# The raw draw stays in sandbox_draw for the telemetry.
+macro sandbox_randi(out_var, low, high, seed_var):
+  sandbox_span = high
+  sandbox_span -= low
+  sandbox_span += 1
+  sandbox_top = sandbox_span
+  sandbox_top -= 1
+  out_var = randi(0, sandbox_top)
+  sandbox_draw = out_var
+  add_to_temp_variable:
+    var(out_var)
+    value(seed_var)
+  modulo_temp_variable:
+    var(out_var)
+    value(sandbox_span)
+  add_to_temp_variable:
+    var(out_var)
+    value(low)
+
+# The raw numbers of the arc and variant rolls (ticket 114): the two seeds of
+# the game and the two draws of the engine. draw of a pinned arc reads 0.
 macro sandbox_log_sc_rolls():
   if is_sandbox_mode_on() and has_global_flag(sandbox_log_scenarios):
-    log("#sandbox [GetDateText] [THIS.GetTag] sc_rolls [?roll_probe_1|.0] [?roll_probe_2|.0] [?roll_probe_3|.0] variant=[?variant_roll|.0] sc=[?global.sandbox_scenario|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed]")
+    log("#sandbox [GetDateText] [THIS.GetTag] sc_rolls seed=[?global.sandbox_seed_arc|.0],[?global.sandbox_seed_variant|.0] draw=[?sc_arc_draw|.0],[?sc_variant_draw|.0] variant=[?variant_roll|.0] sc=[?global.sandbox_scenario|.0] pin=[?global.sandbox_scenario_pin|.0] t=[?months_elapsed]")
 
 # s7 diagnostic (docs/gdd/Scenarios.md "Hooks and telemetry"): strength census.
 # Reads sc_div / sc_fab temps set in-actor-scope before the call. Read-only.
