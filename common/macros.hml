@@ -1573,10 +1573,11 @@ macro sandbox_submit_record():
     global.&sandbox_submitted_targets[].add(THIS)
     $sandbox_log_sc(sc_submit, yielded)
   # Before the check: a covered subject yields with its overlord, and the war
-  # goals go while the arc still lists who submitted.
+  # goals go while the arc still lists who submitted. The subject's goes first:
+  # has_wargoal_against is also true for the overlord of its target.
+  sandbox_submit_covered()
   sandbox_wargoal_target = THIS
   $sandbox_take_back_wargoal(submit)
-  sandbox_submit_covered()
   sandbox_scenario_check_appeasement()
 
 # Every live declared target has yielded: the `Appeasement` condition. A target

@@ -460,9 +460,14 @@ sandbox_log_tyranny_band_if_changed():
 
 # A war goal the AI aggressor of a live arc gets on a submitted target after the
 # submit, for example from a path focus, is taken back (ticket 118). A human
-# aggressor keeps it.
+# aggressor keeps it. Covered subjects go first: has_wargoal_against is also true
+# for the overlord of a country the war goal is on.
 sandbox_take_back_arc_wargoals():
   if is_live_scenario_driving_aggressor() and is_ai(yes):
+    for v, _ in global.sandbox_covered_targets[]:
+      if v in global.sandbox_submitted_targets[]:
+        sandbox_wargoal_target = v
+        $sandbox_take_back_wargoal(weekly)
     for v, _ in global.sandbox_submitted_targets[]:
       sandbox_wargoal_target = v
       $sandbox_take_back_wargoal(weekly)
@@ -774,8 +779,12 @@ sandbox_lapse_guarantee():
           sandbox_mark_hit = 1
           sandbox_mark_honor = honor
           sandbox_mark_t = months_elapsed
-          &guaranting[].erase(sandbox_mark_other)
-          &prev_guaranting[].erase(sandbox_mark_other)
+          # Asked one by one: the game logs an error for a value that is not there,
+          # and an obligation younger than a week is in one snapshot only.
+          if sandbox_mark_other in &guaranting[]:
+            &guaranting[].erase(sandbox_mark_other)
+          if sandbox_mark_other in &prev_guaranting[]:
+            &prev_guaranting[].erase(sandbox_mark_other)
           if sandbox_mark_keeps_window != 1:
             for v, idx in &dropped_guarantees[]:
               if v == sandbox_mark_other:
@@ -797,8 +806,10 @@ sandbox_release_pact():
             sandbox_mark_hit = 1
             sandbox_mark_honor = honor
             sandbox_mark_t = months_elapsed
-            &na_pacts[].erase(sandbox_mark_other)
-            &prev_na_pacts[].erase(sandbox_mark_other)
+            if sandbox_mark_other in &na_pacts[]:
+              &na_pacts[].erase(sandbox_mark_other)
+            if sandbox_mark_other in &prev_na_pacts[]:
+              &prev_na_pacts[].erase(sandbox_mark_other)
             if sandbox_mark_keeps_window != 1:
               for v, idx in &dropped_pacts[]:
                 if v == sandbox_mark_other:
